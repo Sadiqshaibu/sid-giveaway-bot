@@ -135,23 +135,17 @@ def _enter_keyboard(giveaway_id: str) -> InlineKeyboardMarkup:
 
 
 def _menu_keyboard() -> InlineKeyboardMarkup:
-    """Group Help-style button menu under /start and /help.
+    """Button menu under /start and /help.
 
-    No emojis (Sadiq's rule for this bot). The two URL buttons open
-    Telegram itself: "Add me to a Group" offers a group picker, and
-    "Join Channel" opens @SiDUpdatE.
+    No emojis (Sadiq's rule for this bot). "Join Channel" opens
+    @SiDUpdatE, which members must join to enter a giveaway.
     """
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(
-            "Add me to a Group",
-            url="https://t.me/SiDGiveawayBot?startgroup=true")],
-        [InlineKeyboardButton("Create Giveaway",
-                              callback_data="menu:create"),
-         InlineKeyboardButton("Winners",
-                              callback_data="menu:winners")],
         [InlineKeyboardButton("Join Channel",
                               url="https://t.me/SiDUpdatE"),
-         InlineKeyboardButton("How it works",
+         InlineKeyboardButton("Winners",
+                              callback_data="menu:winners")],
+        [InlineKeyboardButton("How it works",
                               callback_data="menu:how")],
     ])
 
@@ -484,44 +478,6 @@ async def giveaway_cancel(update: Update,
 # --- Menu buttons (under /start and /help) ---
 
 
-async def giveaway_start_cb(update: Update,
-                            context: ContextTypes.DEFAULT_TYPE) -> int:
-    """"Create Giveaway" button: the same flow as /giveaway, from a tap.
-
-    Registered as a second entry point of the /giveaway conversation,
-    so tapping it inside the group asks for the prize straight away.
-    In a DM it points Sadiq to the group instead.
-    """
-    query = update.callback_query
-    if not _is_admin(query.from_user.id):
-        await query.answer("Only Sadiq can create a giveaway.",
-                           show_alert=True)
-        return ConversationHandler.END
-    await query.answer()
-    if update.effective_chat.type not in ("group", "supergroup"):
-        await query.edit_message_text(
-            "To create a giveaway, send /giveaway inside the group "
-            "where it will run.",
-            reply_markup=_menu_keyboard())
-        return ConversationHandler.END
-    store = _store(context)
-    active = await store.get_active()
-    if active is not None:
-        remaining = active["ends_at"] - int(time.time())
-        await query.edit_message_text(
-            "A giveaway is already running in this group:\n"
-            f"{active['prize']} - {gw.format_remaining(remaining)} left.\n"
-            "End it with /end or cancel it with /cancel first.",
-            reply_markup=_menu_keyboard())
-        return ConversationHandler.END
-    context.user_data["create_chat_id"] = update.effective_chat.id
-    context.user_data["create_chat_title"] = update.effective_chat.title
-    await query.edit_message_text(
-        "New giveaway. What is the prize?\n"
-        "Reply with the prize, for example: 5000 naira airtime")
-    return PRIZE
-
-
 async def menu_callback(update: Update,
                         context: ContextTypes.DEFAULT_TYPE) -> None:
     """Menu buttons that only show text: How it works, Winners."""
@@ -708,9 +664,7 @@ def build_app(token: str) -> Application:
         .build()
     )
     conversation = ConversationHandler(
-        entry_points=[CommandHandler("giveaway", giveaway_start),
-                      CallbackQueryHandler(giveaway_start_cb,
-                                           pattern=r"^menu:create$")],
+        entry_points=[CommandHandler("giveaway", giveaway_start)],
         states={
             PRIZE: [MessageHandler(filters.TEXT & ~filters.COMMAND,
                                    giveaway_prize)],

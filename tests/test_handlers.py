@@ -334,19 +334,15 @@ def test_start_help_menu():
         await botmod.start(u, ctx)
         kb = msg.replies[0].reply_markup
         rows = [[b.text for b in row] for row in kb.inline_keyboard]
-        assert rows == [["Add me to a Group"],
-                        ["Create Giveaway", "Winners"],
-                        ["Join Channel", "How it works"]]
+        assert rows == [["Join Channel", "Winners"],
+                        ["How it works"]]
         # No emojis on any button (Sadiq's rule for this bot).
         assert all(ord(c) < 128 for row in rows for t in row for c in t)
-        # URL buttons go to the right places.
+        # URL button goes to the channel; the rest are callbacks.
         flat = [b for row in kb.inline_keyboard for b in row]
-        assert flat[0].url == ("https://t.me/SiDGiveawayBot"
-                                "?startgroup=true")
-        assert flat[3].url == "https://t.me/SiDUpdatE"
-        assert flat[1].callback_data == "menu:create"
-        assert flat[2].callback_data == "menu:winners"
-        assert flat[4].callback_data == "menu:how"
+        assert flat[0].url == "https://t.me/SiDUpdatE"
+        assert flat[1].callback_data == "menu:winners"
+        assert flat[2].callback_data == "menu:how"
 
         # /help shows the same menu.
         u, msg = _update_msg("/help", user, dm)
@@ -357,7 +353,7 @@ def test_start_help_menu():
 
 
 def test_menu_buttons():
-    """Menu taps: How it works, Winners, Create Giveaway."""
+    """Menu taps: How it works, Winners."""
     async def scenario():
         store = MemoryStore()
         fake_bot = FakeBot()
@@ -365,7 +361,6 @@ def test_menu_buttons():
         ada = FakeUser(1, "Ada", "ada")
         sadiq = FakeUser(SADIQ_ID, "Sadiq", "SiDUpdatE_TG")
         dm = FakeChat(1, chat_type="private", title=None)
-        group = FakeChat(GROUP_ID)
 
         # /start in DM, then "How it works" swaps the text, menu stays.
         u, msg = _update_msg("/start", ada, dm)
@@ -387,29 +382,6 @@ def test_menu_buttons():
         await botmod.menu_callback(u, ctx)
         assert "winner" in start_msg.text.lower()
         assert start_msg.reply_markup is not None
-
-        # "Create Giveaway" as a stranger in the group: alert.
-        u, q = _update_cb("menu:create", ada,
-                          FakeMessage("x", group, None))
-        assert await botmod.giveaway_start_cb(u, ctx) == \
-            botmod.ConversationHandler.END
-        assert q.answers[-1] == ("Only Sadiq can create a giveaway.", True)
-
-        # "Create Giveaway" as Sadiq in a DM: told to use the group.
-        u, q = _update_cb("menu:create", sadiq,
-                          FakeMessage("x", dm, None))
-        assert await botmod.giveaway_start_cb(u, ctx) == \
-            botmod.ConversationHandler.END
-        assert "inside the group" in q.message.text
-
-        # "Create Giveaway" as Sadiq in the group: asks for the prize,
-        # and the normal flow continues from there.
-        u, q = _update_cb("menu:create", sadiq,
-                          FakeMessage("x", group, None))
-        assert await botmod.giveaway_start_cb(u, ctx) == botmod.PRIZE
-        assert "prize" in q.message.text.lower()
-        u, msg = _update_msg("Test prize", sadiq, group)
-        assert await botmod.giveaway_prize(u, ctx) == botmod.DURATION
 
     _run(scenario())
 
