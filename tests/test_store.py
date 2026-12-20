@@ -44,6 +44,12 @@ class FakeRedis:
         h[f] = v
         return 1
 
+    async def hset(self, k, f, v):
+        self.hashes.setdefault(k, {})[f] = v
+
+    async def hdel(self, k, f):
+        self.hashes.get(k, {}).pop(f, None)
+
     async def hgetall(self, k):
         return dict(self.hashes.get(k, {}))
 
@@ -98,6 +104,17 @@ async def _lifecycle(store):
     assert await store.entry_count(gid) == 0
     await store.clear_active()
     assert await store.get_active() is None
+
+    # Group tracking (for DM creation): add, list sorted, remove.
+    assert await store.list_groups() == []
+    await store.add_group(-1002, "Test Group")
+    await store.add_group(-1001, "SID-UPDATE")
+    assert await store.list_groups() == [
+        {"id": -1001, "title": "SID-UPDATE"},
+        {"id": -1002, "title": "Test Group"}]
+    await store.remove_group(-1002)
+    assert await store.list_groups() == [
+        {"id": -1001, "title": "SID-UPDATE"}]
 
 
 def test_memory_store():

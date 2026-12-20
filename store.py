@@ -7,6 +7,8 @@ All giveaway state lives in ONE place with a fixed key scheme:
   * ``giveaway:entries:<gid>``     -> hash user_id -> JSON entrant record
   * ``giveaway:winners``           -> list of JSON winner records (newest first)
   * ``giveaway:counter``           -> integer giveaway id counter
+  * ``giveaway:groups``            -> hash chat_id -> group title, for the
+    groups the bot is in (so DM creation knows where to post)
 
 Two backends share the same async interface:
 
@@ -32,6 +34,7 @@ REDIS_URL_ENV = "REDIS_URL"
 ACTIVE_KEY = "giveaway:active"
 WINNERS_KEY = "giveaway:winners"
 COUNTER_KEY = "giveaway:counter"
+GROUPS_KEY = "giveaway:groups"
 MAX_WINNERS = 100
 
 
@@ -97,6 +100,19 @@ class RedisStore:
         raw = await self._redis.lrange(WINNERS_KEY, 0, limit - 1)
         return [json.loads(v) for v in raw]
 
+    async def add_group(self, chat_id: int, title: str) -> None:
+        await self._redis.hset(GROUPS_KEY, str(chat_id), title)
+
+    async def remove_group(self, chat_id: int) -> None:
+        await self._redis.hdel(GROUPS_KEY, str(chat_id))
+
+    async def list_groups(self) -> list[dict]:
+        raw = await self._redis.hgetall(GROUPS_KEY)
+        groups = [{"id": int(cid), "title": title}
+                  for cid, title in raw.items()]
+        groups.sort(key=lambda g: (g["title"] or "").lower())
+        return groups
+
 
 class MemoryStore:
     """Giveaway state in memory — local dev and tests only."""
@@ -108,6 +124,7 @@ class MemoryStore:
         self._entries: dict[str, dict[int, dict]] = {}
         self._winners: list[dict] = []
         self._counter = 0
+        self._groups: dict[int, str] = {}
 
     async def get_active(self) -> dict | None:
         return self._active
@@ -146,6 +163,18 @@ class MemoryStore:
 
     async def list_winners(self, limit: int = 10) -> list[dict]:
         return self._winners[:limit]
+
+    async def add_group(self, chat_id: int, title: str) -> None:
+        self._groups[chat_id] = title
+
+    async def remove_group(self, chat_id: int) -> None:
+        self._groups.pop(chat_id, None)
+
+    async def list_groups(self) -> list[dict]:
+        groups = [{"id": cid, "title": title}
+                  for cid, title in self._groups.items()]
+        groups.sort(key=lambda g: (g["title"] or "").lower())
+        return groups
 
 
 def create_store():

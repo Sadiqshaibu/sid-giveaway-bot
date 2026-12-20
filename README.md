@@ -12,9 +12,12 @@ Sadiq's rules for this bot (2026-12-20):
 
 ## How it works
 
-- `/giveaway` (Sadiq only, inside the group) — the bot asks for the
-  prize, then the duration ("2 days", "5 hours", "30m"), then asks
-  to confirm and posts the giveaway with an Enter button.
+- `/giveaway` (Sadiq only, in a DM with the bot — or the Create
+  Giveaway button in his /start menu, which only he sees) — the
+  bot asks for the prize, then the duration ("2 days", "5 hours",
+  "30m"), then which group to post in when it is in more than
+  one, then confirms and posts the giveaway in that group with an
+  Enter button. Creation never happens inside the group.
 - **Enter button** — one entry per user, no duplicates. Entry needs
   membership of **@SiDUpdatE** only (channel-only gate, Sadiq's
   call 2026-12-20), checked with `getChatMember`. The bot must be
@@ -29,8 +32,9 @@ Sadiq's rules for this bot (2026-12-20):
 - `/start`, `/help` — intro and commands, with a button menu
   underneath: Giveaway, Join Channel, Winners, How it works. No
   emojis on the buttons. Giveaway shows the active giveaway with
-  an Enter button (entry needs @SiDUpdatE only);
-  Winners shows the winners list (Sadiq only).
+  an Enter button (entry needs @SiDUpdatE only); Winners shows
+  the winners list (Sadiq only). Sadiq, in a DM only, also sees
+  a Create Giveaway button on top — nobody else ever sees it.
 
 One active giveaway at a time (v1).
 
@@ -102,7 +106,9 @@ from the Render dashboard — same as the other SID bots.
   can enter — it will say so plainly.
 - **The group:** add @SiDGiveawayBot (admin not needed for entry
   any more, but it must be in the group to post the giveaway and
-  announce the winner).
+  announce the winner). The bot remembers every group it joins,
+  so DM creation knows where it can post; if it is in more than
+  one group, Sadiq picks one while creating.
 - **BotFather:** `/mybots` → **SID Giveaway** → **Bot Settings** →
   **Group Privacy** → **Turn off** (`/setprivacy` → Disable), so the
   bot can see group messages.
@@ -118,8 +124,10 @@ pinger knocks `https://sid-giveaway-bot.onrender.com/health` every
 1. Open **@SiDGiveawayBot** → send `/start` → the bot must answer
    with the button menu (Giveaway, Join Channel, Winners,
    How it works).
-2. In the group, Sadiq sends `/giveaway` → prize `Test prize` →
-   duration `2 minutes` → confirm. The giveaway post must appear.
+2. In a DM with **@SiDGiveawayBot**, Sadiq taps Create Giveaway
+   (or sends `/giveaway`) → prize `Test prize` → duration
+   `2 minutes` → confirm. The giveaway post must appear in the
+   group.
 3. Enter from a test account that joined @SiDUpdatE →
    "You are in. Good luck." Tap again → "You already entered."
    (Group membership is no longer needed — channel only.)

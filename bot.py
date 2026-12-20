@@ -11,9 +11,13 @@ Sadiq's rules for this bot (2026-12-20):
   * NO invite system in v1 (may come later).
 
 How it works:
-  * /giveaway (Sadiq only, inside the group) — asks for the prize,
-    then the duration ("2 days", "5 hours", "30m"), then confirms
-    and posts the giveaway with an Enter button.
+  * /giveaway (Sadiq only, in a DM with the bot) — asks for the
+    prize, then the duration ("2 days", "5 hours", "30m"), then
+    which group to post in (if the bot is in more than one), then
+    confirms and posts the giveaway in that group with an Enter
+    button. Creation never happens inside the group (Sadiq's call
+    2026-12-20). The /start menu shows a Create Giveaway button
+    only to Sadiq, only in a DM — nobody else ever sees it.
   * Enter button — one entry per user. Entry needs membership of
     @SiDUpdatE only (channel-only gate, Sadiq's call 2026-12-20),
     checked with getChatMember. The bot must be admin of the
@@ -59,9 +63,9 @@ import time
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, Update)
 from telegram.error import BadRequest, Forbidden
-from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
-                          ContextTypes, ConversationHandler, MessageHandler,
-                          filters)
+from telegram.ext import (Application, CallbackQueryHandler,
+                          ChatMemberHandler, CommandHandler, ContextTypes,
+                          ConversationHandler, MessageHandler, filters)
 
 import giveaway as gw
 from store import create_store, entrant_record
@@ -82,7 +86,7 @@ CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "SiDUpdatE")
 CHANNEL_CHAT = f"@{CHANNEL_USERNAME}"
 
 # Conversation states for /giveaway.
-PRIZE, DURATION, CONFIRM = range(3)
+PRIZE, DURATION, GROUP, CONFIRM = range(4)
 
 # How often the giveaway message is refreshed (seconds).
 COUNTDOWN_INTERVAL = 60
@@ -135,13 +139,16 @@ def _enter_keyboard(giveaway_id: str) -> InlineKeyboardMarkup:
     ]])
 
 
-def _menu_keyboard() -> InlineKeyboardMarkup:
+def _menu_keyboard(show_create: bool = False) -> InlineKeyboardMarkup:
     """Button menu under /start and /help.
 
     No emojis (Sadiq's rule for this bot). "Join Channel" opens
     @SiDUpdatE, which members must join to enter a giveaway.
+    The Create Giveaway row is shown only when show_create is true
+    — callers pass it only for Sadiq in a DM, so nobody else ever
+    sees that button.
     """
-    return InlineKeyboardMarkup([
+    rows = [
         [InlineKeyboardButton("Giveaway",
                               callback_data="menu:giveaway"),
          InlineKeyboardButton("Join Channel",
@@ -150,7 +157,30 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
                               callback_data="menu:winners"),
          InlineKeyboardButton("How it works",
                               callback_data="menu:how")],
-    ])
+    ]
+    if show_create:
+        rows.insert(0, [InlineKeyboardButton(
+            "Create Giveaway", callback_data="menu:create")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _show_create(update: Update) -> bool:
+    """True only for Sadiq in a DM — the only place the Create
+    Giveaway button may appear."""
+    return (_is_admin(update.effective_user.id)
+            and update.effective_chat.type == "private")
+
+
+async def _send_text(update: Update, text: str,
+                     reply_markup=None) -> None:
+    """Send text as a reply to a command, or by editing the message
+    a button tap came from."""
+    if update.callback_query is not None:
+        await update.callback_query.answer()
+        await update.callback_query.edit_message_text(
+            text, reply_markup=reply_markup)
+    else:
+        await update.message.reply_text(text, reply_markup=reply_markup)
 
 
 async def _is_member(bot, chat_id, user_id: int) -> bool | None:
@@ -275,22 +305,21 @@ async def _finish_giveaway(context: ContextTypes.DEFAULT_TYPE,
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(START_TEXT,
-                                    reply_markup=_menu_keyboard())
+    await update.message.reply_text(
+        START_TEXT, reply_markup=_menu_keyboard(_show_create(update)))
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(HELP_TEXT,
-                                    reply_markup=_menu_keyboard())
+    await update.message.reply_text(
+        HELP_TEXT, reply_markup=_menu_keyboard(_show_create(update)))
 
 
 async def time_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Time left and entries for the active giveaway in this chat."""
+    """Time left and entries for the active giveaway."""
     store = _store(context)
     giveaway = await store.get_active()
-    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
-        await update.message.reply_text(
-            "No active giveaway in this group right now.")
+    if giveaway is None:
+        await update.message.reply_text("No active giveaway right now.")
         return
     count = await store.entry_count(giveaway["id"])
     remaining = giveaway["ends_at"] - int(time.time())
@@ -323,9 +352,9 @@ async def cancel_cmd(update: Update,
         return
     store = _store(context)
     giveaway = await store.get_active()
-    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
+    if giveaway is None:
         await update.message.reply_text(
-            "No active giveaway in this group to cancel.")
+            "No active giveaway to cancel.")
         return
     count = await store.entry_count(giveaway["id"])
     _remove_jobs(context, giveaway["id"])
@@ -350,9 +379,8 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     store = _store(context)
     giveaway = await store.get_active()
-    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
-        await update.message.reply_text(
-            "No active giveaway in this group to end.")
+    if giveaway is None:
+        await update.message.reply_text("No active giveaway to end.")
         return
     await _finish_giveaway(context, giveaway)
     await update.message.reply_text("Giveaway ended. Winner announced above.")
@@ -363,26 +391,54 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def giveaway_start(update: Update,
                          context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Step 1 of /giveaway: only Sadiq, only inside a group."""
+    """Step 1 of /giveaway: only Sadiq, only in a DM with the bot.
+
+    Creation never happens inside the group (Sadiq's call
+    2026-12-20) — the giveaway is built here and posted to the
+    group at the end.
+    """
     if not _is_admin(update.effective_user.id):
         await update.message.reply_text("Only Sadiq can create a giveaway.")
         return ConversationHandler.END
-    if update.effective_chat.type not in ("group", "supergroup"):
+    if update.effective_chat.type != "private":
         await update.message.reply_text(
-            "Use /giveaway inside the group where the giveaway will run.")
+            "Create giveaways from my DM — open @SiDGiveawayBot and "
+            "tap Create Giveaway there.")
         return ConversationHandler.END
+    return await _begin_creation(update, context)
+
+
+async def giveaway_start_cb(update: Update,
+                            context: ContextTypes.DEFAULT_TYPE) -> int:
+    """"Create Giveaway" button (Sadiq's DM only): same as /giveaway."""
+    query = update.callback_query
+    if not _is_admin(query.from_user.id):
+        await query.answer("Only Sadiq can create a giveaway.",
+                           show_alert=True)
+        return ConversationHandler.END
+    if update.effective_chat.type != "private":
+        await query.answer("Create giveaways from my DM.",
+                           show_alert=True)
+        return ConversationHandler.END
+    return await _begin_creation(update, context)
+
+
+async def _begin_creation(update: Update,
+                          context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Shared start: refuse when one is already running, else ask
+    for the prize."""
     store = _store(context)
     active = await store.get_active()
     if active is not None:
         remaining = active["ends_at"] - int(time.time())
-        await update.message.reply_text(
-            "A giveaway is already running in this group:\n"
+        await _send_text(
+            update,
+            "A giveaway is already running:\n"
             f"{active['prize']} - {gw.format_remaining(remaining)} left.\n"
             "End it with /end or cancel it with /cancel first.")
         return ConversationHandler.END
-    context.user_data["create_chat_id"] = update.effective_chat.id
-    context.user_data["create_chat_title"] = update.effective_chat.title
-    await update.message.reply_text(
+    await _send_text(
+        update,
         "New giveaway. What is the prize?\n"
         "Reply with the prize, for example: 5000 naira airtime")
     return PRIZE
@@ -405,7 +461,7 @@ async def giveaway_prize(update: Update,
 
 async def giveaway_duration(update: Update,
                             context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Step 3: the duration, then show a confirm screen."""
+    """Step 3: the duration, then pick the group and confirm."""
     seconds = gw.parse_duration(update.message.text)
     if seconds is None:
         await update.message.reply_text(
@@ -414,19 +470,65 @@ async def giveaway_duration(update: Update,
             "(minimum 1 minute, maximum 30 days)")
         return DURATION
     context.user_data["create_seconds"] = seconds
+    groups = await _store(context).list_groups()
+    if not groups:
+        await update.message.reply_text(
+            "Add me to your group first, then tap Create Giveaway "
+            "again. I need to know where to post the giveaway.")
+        return ConversationHandler.END
+    if len(groups) == 1:
+        context.user_data["create_chat_id"] = groups[0]["id"]
+        context.user_data["create_chat_title"] = groups[0]["title"]
+        await update.message.reply_text(
+            _confirm_text(context), reply_markup=_confirm_keyboard())
+        return CONFIRM
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Yes, post it", callback_data="create:yes"),
-        InlineKeyboardButton("No, cancel", callback_data="create:no"),
-    ]])
+        InlineKeyboardButton(g["title"] or str(g["id"]),
+                             callback_data=f"pickgroup:{g['id']}")
+    ] for g in groups])
     await update.message.reply_text(
+        "Which group should the giveaway run in?",
+        reply_markup=keyboard)
+    return GROUP
+
+
+def _confirm_text(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """Confirm screen: prize, group, duration, end time."""
+    seconds = context.user_data["create_seconds"]
+    return (
         "Confirm this giveaway:\n"
         f"Prize: {context.user_data['create_prize']}\n"
+        f"Group: {context.user_data.get('create_chat_title', '')}\n"
         f"Duration: {gw.format_remaining(seconds)}\n"
         f"Ends: {gw.format_end_time(int(time.time()) + seconds)}\n"
         "\n"
-        "Entry needs @SiDUpdatE.",
-        reply_markup=keyboard,
+        "Entry needs @SiDUpdatE."
     )
+
+
+def _confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Yes, post it", callback_data="create:yes"),
+        InlineKeyboardButton("No, cancel", callback_data="create:no"),
+    ]])
+
+
+async def giveaway_group_pick(update: Update,
+                              context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Sadiq picked the group (bot is in more than one): confirm."""
+    query = update.callback_query
+    await query.answer()
+    chat_id = int(query.data.split(":", 1)[1])
+    groups = {g["id"]: g for g in await _store(context).list_groups()}
+    if chat_id not in groups:
+        await query.edit_message_text(
+            "That group is no longer available. "
+            "Tap Create Giveaway to start again.")
+        return ConversationHandler.END
+    context.user_data["create_chat_id"] = chat_id
+    context.user_data["create_chat_title"] = groups[chat_id]["title"]
+    await query.edit_message_text(_confirm_text(context),
+                                  reply_markup=_confirm_keyboard())
     return CONFIRM
 
 
@@ -504,14 +606,14 @@ async def menu_callback(update: Update,
                 query,
                 "No active giveaway right now.\n"
                 "Watch @SiDUpdatE and the group for the next one.",
-                reply_markup=_menu_keyboard())
+                reply_markup=_menu_keyboard(_show_create(update)))
             return
         remaining = giveaway["ends_at"] - int(time.time())
         if remaining <= 0:
             await _edit_menu(
                 query,
                 "That giveaway has just ended.",
-                reply_markup=_menu_keyboard())
+                reply_markup=_menu_keyboard(_show_create(update)))
             return
         count = await _store(context).entry_count(giveaway["id"])
         await _edit_menu(
@@ -522,7 +624,7 @@ async def menu_callback(update: Update,
     if action == "how":
         await query.answer()
         await _edit_menu(query, HELP_TEXT,
-                         reply_markup=_menu_keyboard())
+                         reply_markup=_menu_keyboard(_show_create(update)))
         return
     if action == "winners":
         if not _is_admin(query.from_user.id):
@@ -532,7 +634,7 @@ async def menu_callback(update: Update,
         await query.answer()
         winners = await _store(context).list_winners(limit=10)
         await _edit_menu(query, gw.winners_text(winners),
-                         reply_markup=_menu_keyboard())
+                         reply_markup=_menu_keyboard(_show_create(update)))
         return
 
 
@@ -576,6 +678,26 @@ async def enter_callback(update: Update,
         return
     await query.answer("You are in. Good luck.")
     await _refresh_message(context, giveaway)
+
+
+# --- Group tracking (for DM creation) ---
+
+
+async def track_group(update: Update,
+                      context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Remember groups the bot joins or leaves, so DM creation
+    knows where the giveaway can be posted."""
+    member_update = update.my_chat_member
+    chat = member_update.chat
+    if chat.type not in ("group", "supergroup"):
+        return
+    store = _store(context)
+    if member_update.new_chat_member.status in ("member", "administrator"):
+        await store.add_group(chat.id, chat.title or "")
+        logger.info("Bot added to group %s (%s)", chat.id, chat.title)
+    elif member_update.new_chat_member.status in ("left", "kicked"):
+        await store.remove_group(chat.id)
+        logger.info("Bot removed from group %s", chat.id)
 
 
 # --- Jobs ---
@@ -688,12 +810,16 @@ def build_app(token: str) -> Application:
         .build()
     )
     conversation = ConversationHandler(
-        entry_points=[CommandHandler("giveaway", giveaway_start)],
+        entry_points=[CommandHandler("giveaway", giveaway_start),
+                      CallbackQueryHandler(giveaway_start_cb,
+                                           pattern=r"^menu:create$")],
         states={
             PRIZE: [MessageHandler(filters.TEXT & ~filters.COMMAND,
                                    giveaway_prize)],
             DURATION: [MessageHandler(filters.TEXT & ~filters.COMMAND,
                                       giveaway_duration)],
+            GROUP: [CallbackQueryHandler(giveaway_group_pick,
+                                         pattern=r"^pickgroup:")],
             CONFIRM: [CallbackQueryHandler(giveaway_confirm,
                                            pattern=r"^create:(yes|no)$")],
         },
@@ -706,6 +832,9 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("time", time_cmd))
     app.add_handler(CommandHandler("winners", winners_cmd))
     app.add_handler(CommandHandler("end", end_cmd))
+    # Group join/leave tracking: remembers where the bot can post.
+    app.add_handler(ChatMemberHandler(
+        track_group, chat_member_types=ChatMemberHandler.MY_CHAT_MEMBER))
     # The /giveaway conversation comes BEFORE the standalone /cancel
     # handler: while Sadiq is mid-conversation, /cancel must back out
     # of the conversation (the fallback); when no conversation is
