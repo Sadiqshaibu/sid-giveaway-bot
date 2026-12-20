@@ -15,8 +15,9 @@ How it works:
     then the duration ("2 days", "5 hours", "30m"), then confirms
     and posts the giveaway with an Enter button.
   * Enter button — one entry per user. Entry needs membership of
-    @SiDUpdatE AND of the group, checked with getChatMember. The bot
-    must be admin in both to do this check.
+    @SiDUpdatE only (channel-only gate, Sadiq's call 2026-12-20),
+    checked with getChatMember. The bot must be admin of the
+    channel to do this check.
   * The giveaway message shows the entry count and the time left,
     updated every minute. /time shows the same on demand.
   * When time ends (or Sadiq runs /end), the bot picks one random
@@ -93,7 +94,7 @@ START_TEXT = (
     "tap Enter, and when time ends I pick one random winner and "
     "announce it in the group.\n"
     "\n"
-    "To enter a giveaway you must join @SiDUpdatE and the group first.\n"
+    "To enter a giveaway you must join @SiDUpdatE first.\n"
     "\n"
     "Tap a button below, or send /help to see the commands."
 )
@@ -423,7 +424,7 @@ async def giveaway_duration(update: Update,
         f"Duration: {gw.format_remaining(seconds)}\n"
         f"Ends: {gw.format_end_time(int(time.time()) + seconds)}\n"
         "\n"
-        "Entry needs @SiDUpdatE and this group.",
+        "Entry needs @SiDUpdatE.",
         reply_markup=keyboard,
     )
     return CONFIRM
@@ -480,6 +481,16 @@ async def giveaway_cancel(update: Update,
 # --- Menu buttons (under /start and /help) ---
 
 
+async def _edit_menu(query, text: str, reply_markup=None) -> None:
+    """Edit the menu message, ignoring 'message is not modified'
+    (tapping the same button twice is not an error)."""
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            raise
+
+
 async def menu_callback(update: Update,
                         context: ContextTypes.DEFAULT_TYPE) -> None:
     """Menu buttons: Giveaway, How it works, Winners."""
@@ -489,26 +500,29 @@ async def menu_callback(update: Update,
         await query.answer()
         giveaway = await _store(context).get_active()
         if giveaway is None:
-            await query.edit_message_text(
+            await _edit_menu(
+                query,
                 "No active giveaway right now.\n"
                 "Watch @SiDUpdatE and the group for the next one.",
                 reply_markup=_menu_keyboard())
             return
         remaining = giveaway["ends_at"] - int(time.time())
         if remaining <= 0:
-            await query.edit_message_text(
+            await _edit_menu(
+                query,
                 "That giveaway has just ended.",
                 reply_markup=_menu_keyboard())
             return
         count = await _store(context).entry_count(giveaway["id"])
-        await query.edit_message_text(
+        await _edit_menu(
+            query,
             gw.giveaway_text(giveaway, count, remaining),
             reply_markup=_enter_keyboard(giveaway["id"]))
         return
     if action == "how":
         await query.answer()
-        await query.edit_message_text(HELP_TEXT,
-                                      reply_markup=_menu_keyboard())
+        await _edit_menu(query, HELP_TEXT,
+                         reply_markup=_menu_keyboard())
         return
     if action == "winners":
         if not _is_admin(query.from_user.id):
@@ -517,8 +531,8 @@ async def menu_callback(update: Update,
             return
         await query.answer()
         winners = await _store(context).list_winners(limit=10)
-        await query.edit_message_text(gw.winners_text(winners),
-                                      reply_markup=_menu_keyboard())
+        await _edit_menu(query, gw.winners_text(winners),
+                         reply_markup=_menu_keyboard())
         return
 
 
@@ -527,8 +541,8 @@ async def menu_callback(update: Update,
 
 async def enter_callback(update: Update,
                          context: ContextTypes.DEFAULT_TYPE) -> None:
-    """One tap to enter. Membership of the channel AND the group is
-    checked first; one entry per user, no duplicates."""
+    """One tap to enter. Membership of the channel is checked
+    first; one entry per user, no duplicates."""
     query = update.callback_query
     user = query.from_user
     gid = query.data.split(":", 1)[1]
@@ -541,29 +555,17 @@ async def enter_callback(update: Update,
         await query.answer("This giveaway has ended.", show_alert=True)
         return
 
-    # --- Membership gate: channel AND group. ---
+    # --- Membership gate: channel only. ---
     in_channel = await _is_member(context.bot, CHANNEL_CHAT, user.id)
     if in_channel is None:
         await query.answer(
             "The bot cannot check membership yet. Sadiq needs to add "
-            "the bot as admin of @SiDUpdatE and the group first.",
+            "the bot as admin of @SiDUpdatE first.",
             show_alert=True)
         return
     if not in_channel:
         await query.answer(
             "Join @SiDUpdatE first, then tap Enter again.",
-            show_alert=True)
-        return
-    in_group = await _is_member(context.bot, giveaway["chat_id"], user.id)
-    if in_group is None:
-        await query.answer(
-            "The bot cannot check membership yet. Sadiq needs to add "
-            "the bot as admin of @SiDUpdatE and the group first.",
-            show_alert=True)
-        return
-    if not in_group:
-        await query.answer(
-            "Join this group first, then tap Enter again.",
             show_alert=True)
         return
 

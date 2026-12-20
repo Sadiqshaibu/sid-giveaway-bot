@@ -16,8 +16,9 @@ Sadiq's rules for this bot (2026-12-20):
   prize, then the duration ("2 days", "5 hours", "30m"), then asks
   to confirm and posts the giveaway with an Enter button.
 - **Enter button** — one entry per user, no duplicates. Entry needs
-  membership of **@SiDUpdatE** AND of the group, checked with
-  `getChatMember`. The bot must be admin in both to do this check.
+  membership of **@SiDUpdatE** only (channel-only gate, Sadiq's
+  call 2026-12-20), checked with `getChatMember`. The bot must be
+  admin of the channel to do this check.
 - The giveaway message shows the entry count and the time left,
   updated every minute. `/time` shows the same on demand.
 - When time ends (or Sadiq runs `/end`), the bot picks one random
@@ -28,7 +29,7 @@ Sadiq's rules for this bot (2026-12-20):
 - `/start`, `/help` — intro and commands, with a button menu
   underneath: Giveaway, Join Channel, Winners, How it works. No
   emojis on the buttons. Giveaway shows the active giveaway with
-  an Enter button (entry needs @SiDUpdatE and the group);
+  an Enter button (entry needs @SiDUpdatE only);
   Winners shows the winners list (Sadiq only).
 
 One active giveaway at a time (v1).
@@ -96,14 +97,15 @@ from the Render dashboard — same as the other SID bots.
 
 ### 4. Add the bot as admin — required for the membership check
 
-- **@SiDUpdatE channel:** add @SiDGiveawayBot as admin.
-- **The group:** add @SiDGiveawayBot as admin.
+- **@SiDUpdatE channel:** add @SiDGiveawayBot as admin. Required:
+  without it the bot cannot check channel membership and nobody
+  can enter — it will say so plainly.
+- **The group:** add @SiDGiveawayBot (admin not needed for entry
+  any more, but it must be in the group to post the giveaway and
+  announce the winner).
 - **BotFather:** `/mybots` → **SID Giveaway** → **Bot Settings** →
   **Group Privacy** → **Turn off** (`/setprivacy` → Disable), so the
   bot can see group messages.
-
-Without admin in the channel and the group, the bot cannot check
-membership and nobody can enter — it will say so plainly.
 
 ### 5. Keep-alive
 
@@ -118,8 +120,9 @@ pinger knocks `https://sid-giveaway-bot.onrender.com/health` every
    How it works).
 2. In the group, Sadiq sends `/giveaway` → prize `Test prize` →
    duration `2 minutes` → confirm. The giveaway post must appear.
-3. Enter from a test account that joined @SiDUpdatE and the group →
+3. Enter from a test account that joined @SiDUpdatE →
    "You are in. Good luck." Tap again → "You already entered."
+   (Group membership is no longer needed — channel only.)
 4. Enter from an account that did NOT join @SiDUpdatE → the bot
    must refuse with "Join @SiDUpdatE first".
 5. Wait 2 minutes → the bot edits the post to GIVEAWAY ENDED,

@@ -234,6 +234,13 @@ def test_full_lifecycle():
         await botmod.time_cmd(u, ctx)
         assert "Entries: 2" in msg.replies[0].text
 
+        # 4b. Channel-only gate: Didi joined the channel but NOT the
+        # group, and she still gets in.
+        didi = FakeUser(4, "Didi", "didi")
+        fake_bot.members[(CHANNEL, 4)] = "member"
+        assert (await tap(didi)) == ("You are in. Good luck.", False)
+        assert await store.entry_count(active["id"]) == 3
+
         # 5. Time ends: run the end job. A winner is picked, announced
         # in public, the post is edited, the winners list records it.
         end_job = [j for j in ctx.job_queue.jobs
@@ -245,9 +252,11 @@ def test_full_lifecycle():
         announcement = fake_bot.sent[1][1]
         assert "WINNER" in announcement
         assert "5000 naira airtime" in announcement
-        # Exactly one of the two entrants is the winner.
-        assert ("Ada" in announcement) != ("Chidi" in announcement)
-        winner_name = "Ada" if "Ada" in announcement else "Chidi"
+        # Exactly one of the three entrants is the winner.
+        names = [n for n in ("Ada", "Chidi", "Didi")
+                 if n in announcement]
+        assert len(names) == 1
+        winner_name = names[0]
         assert winner_name in announcement
         # The giveaway post was edited to ENDED with no Enter button.
         end_edits = [e for e in fake_bot.edits if e[1] == posted_id]
