@@ -1,0 +1,5 @@
+# SID Giveaway bot — merged requirements for the combined deployment
+# (bot + tiny health server in one service). See deploy/run_all.py.
+python-telegram-bot>=20
+aiohttp>=3.9
+redis>=5

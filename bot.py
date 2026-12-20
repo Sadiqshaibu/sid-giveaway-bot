@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""SID Giveaway bot — @SiDGiveawayBot.
+
+A Telegram giveaway bot for SID-UPDATE. Sadiq creates a giveaway,
+people enter with one tap, and when time ends the bot picks ONE
+random winner and announces it in the group — public and fair, so
+nobody can call it rigged.
+
+Sadiq's rules for this bot (2026-12-20):
+  * NO emojis anywhere in the bot's messages.
+  * NO invite system in v1 (may come later).
+
+How it works:
+  * /giveaway (Sadiq only, inside the group) — asks for the prize,
+    then the duration ("2 days", "5 hours", "30m"), then confirms
+    and posts the giveaway with an Enter button.
+  * Enter button — one entry per user. Entry needs membership of
+    @SiDUpdatE AND of the group, checked with getChatMember. The bot
+    must be admin in both to do this check.
+  * The giveaway message shows the entry count and the time left,
+    updated every minute. /time shows the same on demand.
+  * When time ends (or Sadiq runs /end), the bot picks one random
+    winner from the entrants, edits the giveaway post, announces the
+    winner in the group, and saves the winner to the winners list.
+  * /winners (Sadiq only) — the saved winners list.
+  * /cancel (Sadiq only) — cancel the active giveaway, no winner.
+
+One active giveaway at a time (v1). State lives in Redis (Render Key
+Value) when REDIS_URL is set, so giveaways survive redeploys; without
+it the bot falls back to memory (local dev only) and warns loudly.
+
+Config (environment variables, see .env.example):
+  BOT_TOKEN        Telegram bot token from @BotFather (required)
+  ADMIN_ID         Telegram user id of Sadiq (default 7086579122)
+  CHANNEL_USERNAME Channel members must join (default SiDUpdatE)
+  REDIS_URL        URL of the Redis store (Render Key Value).
+                   When set, ALL state lives in Redis and never
+                   resets. When unset, memory is used instead.
+
+Run:  python bot.py
+"""
+
+from __future__ import annotations
+
+import os
+
+# --- Proxy sanitization FIRST, before importing httpx/telegram. ---
+# Some hosts export a NO_PROXY value with unbracketed IPv6 entries that
+# make httpx crash with "Invalid port" errors (this VM does). Pin it to
+# plain localhost values; HTTP(S)_PROXY settings are left untouched.
+# deploy/run_all.py does the same before launching this file, but the
+# guard belongs here too so `python bot.py` works on its own.
+os.environ["NO_PROXY"] = "localhost,127.0.0.1"
+os.environ["no_proxy"] = "localhost,127.0.0.1"
+
+import logging
+import time
+
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, Update)
+from telegram.error import BadRequest, Forbidden
+from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
+                          ContextTypes, ConversationHandler, MessageHandler,
+                          filters)
+
+import giveaway as gw
+from store import create_store, entrant_record
+
+logging.basicConfig(
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    level=logging.INFO,
+)
+logger = logging.getLogger("sid-giveaway-bot")
+# httpx logs full request URLs at INFO — the bot token (or its vault
+# surrogate during local tests) sits in the URL path, so keep httpx
+# quiet. The token must never appear in a log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# --- Config ---
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "7086579122"))
+CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "SiDUpdatE")
+CHANNEL_CHAT = f"@{CHANNEL_USERNAME}"
+
+# Conversation states for /giveaway.
+PRIZE, DURATION, CONFIRM = range(3)
+
+# How often the giveaway message is refreshed (seconds).
+COUNTDOWN_INTERVAL = 60
+
+START_TEXT = (
+    "SID Giveaway bot.\n"
+    "\n"
+    "I run giveaways for SID-UPDATE. Sadiq creates a giveaway, you "
+    "tap Enter, and when time ends I pick one random winner and "
+    "announce it in the group.\n"
+    "\n"
+    "To enter a giveaway you must join @SiDUpdatE and the group first.\n"
+    "\n"
+    "Send /help to see the commands."
+)
+
+HELP_TEXT = (
+    "SID Giveaway - commands\n"
+    "\n"
+    "For everyone:\n"
+    "/time - time left and entries for the active giveaway\n"
+    "\n"
+    "For Sadiq only:\n"
+    "/giveaway - create a new giveaway (use it inside the group)\n"
+    "/end - end the active giveaway now and pick the winner\n"
+    "/cancel - cancel the active giveaway, no winner\n"
+    "/winners - the saved winners list\n"
+    "\n"
+    "A giveaway ends by itself when its time runs out. The winner is "
+    "picked at random from everyone who entered, and announced in "
+    "the group."
+)
+
+# --- Helpers ---
+
+
+def _is_admin(user_id: int | None) -> bool:
+    """Only the real Sadiq (by user id, not by name) is admin."""
+    return user_id == ADMIN_ID
+
+
+def _store(context: ContextTypes.DEFAULT_TYPE):
+    return context.bot_data["store"]
+
+
+def _enter_keyboard(giveaway_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Enter giveaway",
+                             callback_data=f"enter:{giveaway_id}")
+    ]])
+
+
+async def _is_member(bot, chat_id, user_id: int) -> bool | None:
+    """Membership check. True/False, or None if the bot cannot check
+    (usually: the bot is not admin of that chat yet)."""
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+        return member.status in ("member", "administrator", "creator")
+    except (Forbidden, BadRequest) as exc:
+        logger.warning("getChatMember failed for chat %s: %s", chat_id, exc)
+        return None
+    except Exception:
+        logger.exception("getChatMember failed for chat %s", chat_id)
+        return None
+
+
+async def _refresh_message(context: ContextTypes.DEFAULT_TYPE,
+                           giveaway: dict) -> None:
+    """Rewrite the giveaway post with the current count and time left."""
+    store = _store(context)
+    count = await store.entry_count(giveaway["id"])
+    remaining = giveaway["ends_at"] - int(time.time())
+    text = gw.giveaway_text(giveaway, count, remaining)
+    try:
+        await context.bot.edit_message_text(
+            chat_id=giveaway["chat_id"],
+            message_id=giveaway["message_id"],
+            text=text,
+            reply_markup=_enter_keyboard(giveaway["id"]),
+        )
+    except BadRequest as exc:
+        # "Message is not modified" is fine — nothing changed.
+        if "not modified" not in str(exc).lower():
+            logger.warning("refresh edit failed: %s", exc)
+    except Exception:
+        logger.exception("refresh edit failed")
+
+
+def _remove_jobs(context: ContextTypes.DEFAULT_TYPE, giveaway_id: str) -> None:
+    """Drop the countdown and end jobs for a giveaway, if any."""
+    if context.job_queue is None:
+        return
+    for job in context.job_queue.get_jobs_by_name(f"end-{giveaway_id}"):
+        job.schedule_removal()
+    for job in context.job_queue.get_jobs_by_name(f"count-{giveaway_id}"):
+        job.schedule_removal()
+
+
+def _schedule_jobs(context: ContextTypes.DEFAULT_TYPE,
+                   giveaway: dict) -> None:
+    """Schedule the end job and the minute-by-minute countdown."""
+    if context.job_queue is None:
+        logger.warning("No job queue — giveaway %s will not end itself",
+                       giveaway["id"])
+        return
+    delay = max(1, giveaway["ends_at"] - int(time.time()))
+    context.job_queue.run_once(
+        end_giveaway_job, when=delay,
+        data={"giveaway_id": giveaway["id"]},
+        chat_id=giveaway["chat_id"], name=f"end-{giveaway['id']}",
+    )
+    context.job_queue.run_repeating(
+        countdown_job, interval=COUNTDOWN_INTERVAL, first=COUNTDOWN_INTERVAL,
+        data={"giveaway_id": giveaway["id"]},
+        chat_id=giveaway["chat_id"], name=f"count-{giveaway['id']}",
+    )
+
+
+async def _finish_giveaway(context: ContextTypes.DEFAULT_TYPE,
+                           giveaway: dict) -> dict | None:
+    """End a giveaway: pick the winner, announce, record, clean up.
+
+    Returns the winner record, or None when there were no entries.
+    """
+    store = _store(context)
+    gid = giveaway["id"]
+    entries = await store.get_entries(gid)
+    winner = gw.pick_winner(entries)
+    _remove_jobs(context, gid)
+
+    # Edit the giveaway post: ended, no more Enter button.
+    try:
+        await context.bot.edit_message_text(
+            chat_id=giveaway["chat_id"],
+            message_id=giveaway["message_id"],
+            text=gw.ended_text(giveaway, winner, len(entries)),
+            parse_mode="HTML",
+        )
+    except BadRequest as exc:
+        logger.warning("end edit failed: %s", exc)
+
+    # Announce the winner in the group, in public.
+    try:
+        await context.bot.send_message(
+            chat_id=giveaway["chat_id"],
+            text=gw.announcement_text(giveaway, winner, len(entries)),
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("winner announcement failed")
+
+    # Record the winner, then clear the active giveaway and entries.
+    if winner is not None:
+        await store.add_winner({
+            "giveaway_id": gid,
+            "prize": giveaway["prize"],
+            "winner_id": winner["user_id"],
+            "winner_name": winner["first_name"],
+            "winner_username": winner.get("username"),
+            "ended_at": int(time.time()),
+            "chat_id": giveaway["chat_id"],
+        })
+    await store.clear_entries(gid)
+    await store.clear_active()
+    logger.info("Giveaway %s ended: %d entries, winner=%s",
+                gid, len(entries),
+                winner["user_id"] if winner else None)
+    return winner
+
+
+# --- Commands: everyone ---
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(START_TEXT)
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(HELP_TEXT)
+
+
+async def time_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Time left and entries for the active giveaway in this chat."""
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
+        await update.message.reply_text(
+            "No active giveaway in this group right now.")
+        return
+    count = await store.entry_count(giveaway["id"])
+    remaining = giveaway["ends_at"] - int(time.time())
+    await update.message.reply_text(
+        f"Giveaway: {giveaway['prize']}\n"
+        f"Entries: {count}\n"
+        f"Time left: {gw.format_remaining(remaining)}\n"
+        f"Ends: {gw.format_end_time(giveaway['ends_at'])}"
+    )
+
+
+# --- Commands: Sadiq only ---
+
+
+async def winners_cmd(update: Update,
+                      context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text(
+            "Only Sadiq can see the winners list.")
+        return
+    store = _store(context)
+    winners = await store.list_winners(limit=10)
+    await update.message.reply_text(gw.winners_text(winners))
+
+
+async def cancel_cmd(update: Update,
+                     context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text("Only Sadiq can cancel a giveaway.")
+        return
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
+        await update.message.reply_text(
+            "No active giveaway in this group to cancel.")
+        return
+    count = await store.entry_count(giveaway["id"])
+    _remove_jobs(context, giveaway["id"])
+    try:
+        await context.bot.edit_message_text(
+            chat_id=giveaway["chat_id"],
+            message_id=giveaway["message_id"],
+            text=gw.cancelled_text(giveaway, count),
+        )
+    except BadRequest as exc:
+        logger.warning("cancel edit failed: %s", exc)
+    await store.clear_entries(giveaway["id"])
+    await store.clear_active()
+    await update.message.reply_text(
+        f"Giveaway cancelled: {giveaway['prize']} ({count} entries).")
+
+
+async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """End the active giveaway now and pick the winner."""
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text("Only Sadiq can end a giveaway.")
+        return
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None or giveaway["chat_id"] != update.effective_chat.id:
+        await update.message.reply_text(
+            "No active giveaway in this group to end.")
+        return
+    await _finish_giveaway(context, giveaway)
+    await update.message.reply_text("Giveaway ended. Winner announced above.")
+
+
+# --- /giveaway creation conversation ---
+
+
+async def giveaway_start(update: Update,
+                         context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Step 1 of /giveaway: only Sadiq, only inside a group."""
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text("Only Sadiq can create a giveaway.")
+        return ConversationHandler.END
+    if update.effective_chat.type not in ("group", "supergroup"):
+        await update.message.reply_text(
+            "Use /giveaway inside the group where the giveaway will run.")
+        return ConversationHandler.END
+    store = _store(context)
+    active = await store.get_active()
+    if active is not None:
+        remaining = active["ends_at"] - int(time.time())
+        await update.message.reply_text(
+            "A giveaway is already running in this group:\n"
+            f"{active['prize']} - {gw.format_remaining(remaining)} left.\n"
+            "End it with /end or cancel it with /cancel first.")
+        return ConversationHandler.END
+    context.user_data["create_chat_id"] = update.effective_chat.id
+    context.user_data["create_chat_title"] = update.effective_chat.title
+    await update.message.reply_text(
+        "New giveaway. What is the prize?\n"
+        "Reply with the prize, for example: 5000 naira airtime")
+    return PRIZE
+
+
+async def giveaway_prize(update: Update,
+                         context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Step 2: the prize, then ask for the duration."""
+    prize = update.message.text.strip()
+    if len(prize) > 200:
+        await update.message.reply_text(
+            "That prize text is too long. Keep it under 200 characters.")
+        return PRIZE
+    context.user_data["create_prize"] = prize
+    await update.message.reply_text(
+        "How long should it run?\n"
+        "Reply like: 30 minutes, 5 hours, 2 days, 1 week")
+    return DURATION
+
+
+async def giveaway_duration(update: Update,
+                            context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Step 3: the duration, then show a confirm screen."""
+    seconds = gw.parse_duration(update.message.text)
+    if seconds is None:
+        await update.message.reply_text(
+            "I did not understand that duration.\n"
+            "Reply like: 30 minutes, 5 hours, 2 days, 1 week\n"
+            "(minimum 1 minute, maximum 30 days)")
+        return DURATION
+    context.user_data["create_seconds"] = seconds
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Yes, post it", callback_data="create:yes"),
+        InlineKeyboardButton("No, cancel", callback_data="create:no"),
+    ]])
+    await update.message.reply_text(
+        "Confirm this giveaway:\n"
+        f"Prize: {context.user_data['create_prize']}\n"
+        f"Duration: {gw.format_remaining(seconds)}\n"
+        f"Ends: {gw.format_end_time(int(time.time()) + seconds)}\n"
+        "\n"
+        "Entry needs @SiDUpdatE and this group.",
+        reply_markup=keyboard,
+    )
+    return CONFIRM
+
+
+async def giveaway_confirm(update: Update,
+                           context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Step 4: Sadiq confirms — post the giveaway and start the clock."""
+    query = update.callback_query
+    await query.answer()
+    if query.data == "create:no":
+        await query.edit_message_text("Giveaway cancelled. Nothing was posted.")
+        return ConversationHandler.END
+
+    store = _store(context)
+    chat_id = context.user_data["create_chat_id"]
+    seconds = context.user_data["create_seconds"]
+    now = int(time.time())
+    giveaway_id = await store.next_id()
+    giveaway = {
+        "id": giveaway_id,
+        "prize": context.user_data["create_prize"],
+        "chat_id": chat_id,
+        "chat_title": context.user_data.get("create_chat_title", ""),
+        "created_by": update.effective_user.id,
+        "created_at": now,
+        "ends_at": now + seconds,
+        "duration_seconds": seconds,
+        "status": "active",
+    }
+    message = await context.bot.send_message(
+        chat_id=chat_id,
+        text=gw.giveaway_text(giveaway, 0, seconds),
+        reply_markup=_enter_keyboard(giveaway_id),
+    )
+    giveaway["message_id"] = message.message_id
+    await store.set_active(giveaway)
+    _schedule_jobs(context, giveaway)
+    await query.edit_message_text(
+        f"Giveaway posted: {giveaway['prize']} - "
+        f"{gw.format_remaining(seconds)}. Good luck to everyone.")
+    logger.info("Giveaway %s created in chat %s: %s for %ss",
+                giveaway_id, chat_id, giveaway["prize"], seconds)
+    return ConversationHandler.END
+
+
+async def giveaway_cancel(update: Update,
+                          context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Sadiq backs out of the /giveaway conversation."""
+    await update.message.reply_text("Giveaway creation cancelled.")
+    return ConversationHandler.END
+
+
+# --- Enter button ---
+
+
+async def enter_callback(update: Update,
+                         context: ContextTypes.DEFAULT_TYPE) -> None:
+    """One tap to enter. Membership of the channel AND the group is
+    checked first; one entry per user, no duplicates."""
+    query = update.callback_query
+    user = query.from_user
+    gid = query.data.split(":", 1)[1]
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None or giveaway["id"] != gid:
+        await query.answer("This giveaway has ended.", show_alert=True)
+        return
+    if giveaway["ends_at"] <= int(time.time()):
+        await query.answer("This giveaway has ended.", show_alert=True)
+        return
+
+    # --- Membership gate: channel AND group. ---
+    in_channel = await _is_member(context.bot, CHANNEL_CHAT, user.id)
+    if in_channel is None:
+        await query.answer(
+            "The bot cannot check membership yet. Sadiq needs to add "
+            "the bot as admin of @SiDUpdatE and the group first.",
+            show_alert=True)
+        return
+    if not in_channel:
+        await query.answer(
+            "Join @SiDUpdatE first, then tap Enter again.",
+            show_alert=True)
+        return
+    in_group = await _is_member(context.bot, giveaway["chat_id"], user.id)
+    if in_group is None:
+        await query.answer(
+            "The bot cannot check membership yet. Sadiq needs to add "
+            "the bot as admin of @SiDUpdatE and the group first.",
+            show_alert=True)
+        return
+    if not in_group:
+        await query.answer(
+            "Join this group first, then tap Enter again.",
+            show_alert=True)
+        return
+
+    added = await store.add_entry(
+        gid, entrant_record(user.id, user.first_name, user.username))
+    if not added:
+        await query.answer("You already entered this giveaway.")
+        return
+    await query.answer("You are in. Good luck.")
+    await _refresh_message(context, giveaway)
+
+
+# --- Jobs ---
+
+
+async def countdown_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Every minute: refresh the giveaway post (count + time left)."""
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None:
+        return
+    if giveaway["ends_at"] <= int(time.time()):
+        return  # the end job will finish it
+    await _refresh_message(context, giveaway)
+
+
+async def end_giveaway_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Time is up: finish the giveaway and announce the winner."""
+    store = _store(context)
+    giveaway = await store.get_active()
+    if giveaway is None:
+        return
+    await _finish_giveaway(context, giveaway)
+
+
+# --- Startup ---
+
+
+async def post_init(app: Application) -> None:
+    """Create the store and recover any giveaway that was active when
+    the bot last stopped (redeploy or crash)."""
+    store, _client = create_store()
+    app.bot_data["store"] = store
+    logger.info("store backend: %s", store.backend)
+    if store.backend != "redis":
+        logger.warning(
+            "REDIS_URL is not set — state lives in memory and will be "
+            "lost on restart. Set REDIS_URL on Render (Render Key Value).")
+    giveaway = await store.get_active()
+    if giveaway is None:
+        return
+    logger.info("Recovering active giveaway %s (ends %s)",
+                giveaway["id"], gw.format_end_time(giveaway["ends_at"]))
+    if giveaway["ends_at"] <= int(time.time()):
+        # It ended while the bot was down — finish it now.
+        await _finish_giveaway_from_app(app, giveaway)
+    else:
+        _schedule_jobs_from_app(app, giveaway)
+
+
+def _schedule_jobs_from_app(app: Application, giveaway: dict) -> None:
+    """Schedule end + countdown jobs without a handler context."""
+    if app.job_queue is None:
+        return
+    delay = max(1, giveaway["ends_at"] - int(time.time()))
+    app.job_queue.run_once(
+        end_giveaway_job, when=delay,
+        data={"giveaway_id": giveaway["id"]},
+        chat_id=giveaway["chat_id"], name=f"end-{giveaway['id']}",
+    )
+    app.job_queue.run_repeating(
+        countdown_job, interval=COUNTDOWN_INTERVAL, first=COUNTDOWN_INTERVAL,
+        data={"giveaway_id": giveaway["id"]},
+        chat_id=giveaway["chat_id"], name=f"count-{giveaway['id']}",
+    )
+
+
+async def _finish_giveaway_from_app(app: Application,
+                                    giveaway: dict) -> None:
+    """Finish a giveaway at startup (it ended while the bot was down)."""
+    store = app.bot_data["store"]
+    entries = await store.get_entries(giveaway["id"])
+    winner = gw.pick_winner(entries)
+    try:
+        await app.bot.edit_message_text(
+            chat_id=giveaway["chat_id"],
+            message_id=giveaway["message_id"],
+            text=gw.ended_text(giveaway, winner, len(entries)),
+            parse_mode="HTML",
+        )
+    except BadRequest as exc:
+        logger.warning("recovery end edit failed: %s", exc)
+    try:
+        await app.bot.send_message(
+            chat_id=giveaway["chat_id"],
+            text=gw.announcement_text(giveaway, winner, len(entries)),
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("recovery winner announcement failed")
+    if winner is not None:
+        await store.add_winner({
+            "giveaway_id": giveaway["id"],
+            "prize": giveaway["prize"],
+            "winner_id": winner["user_id"],
+            "winner_name": winner["first_name"],
+            "winner_username": winner.get("username"),
+            "ended_at": int(time.time()),
+            "chat_id": giveaway["chat_id"],
+        })
+    await store.clear_entries(giveaway["id"])
+    await store.clear_active()
+
+
+def build_app(token: str) -> Application:
+    app = (
+        Application.builder()
+        .token(token)
+        .post_init(post_init)
+        .build()
+    )
+    conversation = ConversationHandler(
+        entry_points=[CommandHandler("giveaway", giveaway_start)],
+        states={
+            PRIZE: [MessageHandler(filters.TEXT & ~filters.COMMAND,
+                                   giveaway_prize)],
+            DURATION: [MessageHandler(filters.TEXT & ~filters.COMMAND,
+                                      giveaway_duration)],
+            CONFIRM: [CallbackQueryHandler(giveaway_confirm,
+                                           pattern=r"^create:(yes|no)$")],
+        },
+        fallbacks=[CommandHandler("cancel", giveaway_cancel)],
+        per_chat=True,
+        per_user=True,
+    )
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("time", time_cmd))
+    app.add_handler(CommandHandler("winners", winners_cmd))
+    app.add_handler(CommandHandler("end", end_cmd))
+    # The /giveaway conversation comes BEFORE the standalone /cancel
+    # handler: while Sadiq is mid-conversation, /cancel must back out
+    # of the conversation (the fallback); when no conversation is
+    # active, the update falls through to cancel_cmd below.
+    app.add_handler(conversation)
+    app.add_handler(CommandHandler("cancel", cancel_cmd))
+    app.add_handler(CallbackQueryHandler(enter_callback,
+                                         pattern=r"^enter:"))
+    return app
+
+
+def main() -> None:
+    token = os.environ.get("BOT_TOKEN", "")
+    if not token or token.startswith("PASTE_"):
+        raise SystemExit(
+            "BOT_TOKEN is missing. Create the bot with @BotFather, put "
+            "the token in .env (local) or in Render environment variables, "
+            "then start again. See README.md.")
+    logger.info("SID Giveaway bot starting… (channel: @%s, admin: %s)",
+                CHANNEL_USERNAME, ADMIN_ID)
+    build_app(token).run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

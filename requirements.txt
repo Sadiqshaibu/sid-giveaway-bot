@@ -1,0 +1,4 @@
+# SID Giveaway bot — local dev requirements (same as deploy).
+python-telegram-bot>=20
+aiohttp>=3.9
+redis>=5

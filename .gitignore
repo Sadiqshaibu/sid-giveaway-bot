@@ -1,0 +1,7 @@
+# Secrets — never commit these.
+.env
+# Local stuff.
+.venv/
+__pycache__/
+*.log
+*.db
