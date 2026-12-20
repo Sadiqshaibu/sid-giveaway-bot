@@ -141,11 +141,13 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
     @SiDUpdatE, which members must join to enter a giveaway.
     """
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Join Channel",
-                              url="https://t.me/SiDUpdatE"),
-         InlineKeyboardButton("Winners",
-                              callback_data="menu:winners")],
-        [InlineKeyboardButton("How it works",
+        [InlineKeyboardButton("Giveaway",
+                              callback_data="menu:giveaway"),
+         InlineKeyboardButton("Join Channel",
+                              url="https://t.me/SiDUpdatE")],
+        [InlineKeyboardButton("Winners",
+                              callback_data="menu:winners"),
+         InlineKeyboardButton("How it works",
                               callback_data="menu:how")],
     ])
 
@@ -480,9 +482,29 @@ async def giveaway_cancel(update: Update,
 
 async def menu_callback(update: Update,
                         context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Menu buttons that only show text: How it works, Winners."""
+    """Menu buttons: Giveaway, How it works, Winners."""
     query = update.callback_query
     action = query.data.split(":", 1)[1]
+    if action == "giveaway":
+        await query.answer()
+        giveaway = await _store(context).get_active()
+        if giveaway is None:
+            await query.edit_message_text(
+                "No active giveaway right now.\n"
+                "Watch @SiDUpdatE and the group for the next one.",
+                reply_markup=_menu_keyboard())
+            return
+        remaining = giveaway["ends_at"] - int(time.time())
+        if remaining <= 0:
+            await query.edit_message_text(
+                "That giveaway has just ended.",
+                reply_markup=_menu_keyboard())
+            return
+        count = await _store(context).entry_count(giveaway["id"])
+        await query.edit_message_text(
+            gw.giveaway_text(giveaway, count, remaining),
+            reply_markup=_enter_keyboard(giveaway["id"]))
+        return
     if action == "how":
         await query.answer()
         await query.edit_message_text(HELP_TEXT,
@@ -689,7 +711,7 @@ def build_app(token: str) -> Application:
     app.add_handler(conversation)
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(menu_callback,
-                                         pattern=r"^menu:(how|winners)$"))
+                                         pattern=r"^menu:(giveaway|how|winners)$"))
     app.add_handler(CallbackQueryHandler(enter_callback,
                                          pattern=r"^enter:"))
     return app

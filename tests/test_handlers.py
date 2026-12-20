@@ -334,15 +334,16 @@ def test_start_help_menu():
         await botmod.start(u, ctx)
         kb = msg.replies[0].reply_markup
         rows = [[b.text for b in row] for row in kb.inline_keyboard]
-        assert rows == [["Join Channel", "Winners"],
-                        ["How it works"]]
+        assert rows == [["Giveaway", "Join Channel"],
+                        ["Winners", "How it works"]]
         # No emojis on any button (Sadiq's rule for this bot).
         assert all(ord(c) < 128 for row in rows for t in row for c in t)
         # URL button goes to the channel; the rest are callbacks.
         flat = [b for row in kb.inline_keyboard for b in row]
-        assert flat[0].url == "https://t.me/SiDUpdatE"
-        assert flat[1].callback_data == "menu:winners"
-        assert flat[2].callback_data == "menu:how"
+        assert flat[0].callback_data == "menu:giveaway"
+        assert flat[1].url == "https://t.me/SiDUpdatE"
+        assert flat[2].callback_data == "menu:winners"
+        assert flat[3].callback_data == "menu:how"
 
         # /help shows the same menu.
         u, msg = _update_msg("/help", user, dm)
@@ -382,6 +383,36 @@ def test_menu_buttons():
         await botmod.menu_callback(u, ctx)
         assert "winner" in start_msg.text.lower()
         assert start_msg.reply_markup is not None
+
+        # "Giveaway" with nothing running: says so, menu stays.
+        u, q = _update_cb("menu:giveaway", ada, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert "no active giveaway" in start_msg.text.lower()
+        assert start_msg.reply_markup is not None
+
+        # "Giveaway" with one running: shows it with an Enter button.
+        group = FakeChat(GROUP_ID)
+        giveaway = {"id": "g1", "prize": "Test prize",
+                    "chat_id": GROUP_ID, "message_id": 5,
+                    "created_at": 1000, "ends_at": 9999999999,
+                    "status": "active"}
+        await store.set_active(giveaway)
+        u, q = _update_cb("menu:giveaway", ada, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert "Test prize" in start_msg.text
+        enter_kb = start_msg.reply_markup
+        enter_btn = enter_kb.inline_keyboard[0][0]
+        assert enter_btn.text == "Enter giveaway"
+        assert enter_btn.callback_data == "enter:g1"
+
+        # Entering from that view without joining the channel is
+        # refused: the channel gate holds.
+        u, q = _update_cb("enter:g1", ada, start_msg)
+        await botmod.enter_callback(u, ctx)
+        text, alert = q.answers[-1]
+        assert text.startswith("Join @SiDUpdatE first")
+        assert alert is True
+        assert await store.entry_count("g1") == 0
 
     _run(scenario())
 
