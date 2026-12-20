@@ -321,6 +321,99 @@ def test_cancel_and_bad_duration():
     _run(scenario())
 
 
+def test_start_help_menu():
+    """ /start and /help carry the Group Help-style button menu. """
+    async def scenario():
+        store = MemoryStore()
+        fake_bot = FakeBot()
+        ctx = FakeContext(fake_bot, store)
+        user = FakeUser(1, "Ada", "ada")
+        dm = FakeChat(1, chat_type="private", title=None)
+
+        u, msg = _update_msg("/start", user, dm)
+        await botmod.start(u, ctx)
+        kb = msg.replies[0].reply_markup
+        rows = [[b.text for b in row] for row in kb.inline_keyboard]
+        assert rows == [["Add me to a Group"],
+                        ["Create Giveaway", "Winners"],
+                        ["Join Channel", "How it works"]]
+        # No emojis on any button (Sadiq's rule for this bot).
+        assert all(ord(c) < 128 for row in rows for t in row for c in t)
+        # URL buttons go to the right places.
+        flat = [b for row in kb.inline_keyboard for b in row]
+        assert flat[0].url == ("https://t.me/SiDGiveawayBot"
+                                "?startgroup=true")
+        assert flat[3].url == "https://t.me/SiDUpdatE"
+        assert flat[1].callback_data == "menu:create"
+        assert flat[2].callback_data == "menu:winners"
+        assert flat[4].callback_data == "menu:how"
+
+        # /help shows the same menu.
+        u, msg = _update_msg("/help", user, dm)
+        await botmod.help_cmd(u, ctx)
+        assert msg.replies[0].reply_markup is not None
+
+    _run(scenario())
+
+
+def test_menu_buttons():
+    """Menu taps: How it works, Winners, Create Giveaway."""
+    async def scenario():
+        store = MemoryStore()
+        fake_bot = FakeBot()
+        ctx = FakeContext(fake_bot, store)
+        ada = FakeUser(1, "Ada", "ada")
+        sadiq = FakeUser(SADIQ_ID, "Sadiq", "SiDUpdatE_TG")
+        dm = FakeChat(1, chat_type="private", title=None)
+        group = FakeChat(GROUP_ID)
+
+        # /start in DM, then "How it works" swaps the text, menu stays.
+        u, msg = _update_msg("/start", ada, dm)
+        await botmod.start(u, ctx)
+        start_msg = msg.replies[0]
+        u, q = _update_cb("menu:how", ada, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert "commands" in start_msg.text.lower()
+        assert start_msg.reply_markup is not None
+
+        # "Winners" as a stranger: alert, no edit.
+        u, q = _update_cb("menu:winners", ada, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert q.answers[-1] == ("Only Sadiq can see the winners list.",
+                                  True)
+
+        # "Winners" as Sadiq: list shown, menu stays.
+        u, q = _update_cb("menu:winners", sadiq, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert "winner" in start_msg.text.lower()
+        assert start_msg.reply_markup is not None
+
+        # "Create Giveaway" as a stranger in the group: alert.
+        u, q = _update_cb("menu:create", ada,
+                          FakeMessage("x", group, None))
+        assert await botmod.giveaway_start_cb(u, ctx) == \
+            botmod.ConversationHandler.END
+        assert q.answers[-1] == ("Only Sadiq can create a giveaway.", True)
+
+        # "Create Giveaway" as Sadiq in a DM: told to use the group.
+        u, q = _update_cb("menu:create", sadiq,
+                          FakeMessage("x", dm, None))
+        assert await botmod.giveaway_start_cb(u, ctx) == \
+            botmod.ConversationHandler.END
+        assert "inside the group" in q.message.text
+
+        # "Create Giveaway" as Sadiq in the group: asks for the prize,
+        # and the normal flow continues from there.
+        u, q = _update_cb("menu:create", sadiq,
+                          FakeMessage("x", group, None))
+        assert await botmod.giveaway_start_cb(u, ctx) == botmod.PRIZE
+        assert "prize" in q.message.text.lower()
+        u, msg = _update_msg("Test prize", sadiq, group)
+        assert await botmod.giveaway_prize(u, ctx) == botmod.DURATION
+
+    _run(scenario())
+
+
 def test_membership_gate_needs_admin():
     """When the bot is not admin of the channel yet, entry fails with
     a clear message instead of silently letting people in."""

@@ -25,7 +25,11 @@ Sadiq's rules for this bot (2026-12-20):
   winner in the group, and saves the winner to the winners list.
 - `/winners` (Sadiq only) — the saved winners list.
 - `/cancel` (Sadiq only) — cancel the active giveaway, no winner.
-- `/start`, `/help` — intro and commands.
+- `/start`, `/help` — intro and commands, with a Group Help-style
+  button menu underneath: Add me to a Group, Create Giveaway,
+  Winners, Join Channel, How it works. No emojis on the buttons.
+  Create Giveaway starts the same flow as `/giveaway` (Sadiq only,
+  inside the group); Winners shows the winners list (Sadiq only).
 
 One active giveaway at a time (v1).
 
@@ -109,7 +113,9 @@ pinger knocks `https://sid-giveaway-bot.onrender.com/health` every
 
 ## Test checklist (after deploy)
 
-1. Open **@SiDGiveawayBot** → send `/start` → the bot must answer.
+1. Open **@SiDGiveawayBot** → send `/start` → the bot must answer
+   with the button menu (Add me to a Group, Create Giveaway,
+   Winners, Join Channel, How it works).
 2. In the group, Sadiq sends `/giveaway` → prize `Test prize` →
    duration `2 minutes` → confirm. The giveaway post must appear.
 3. Enter from a test account that joined @SiDUpdatE and the group →
@@ -154,7 +160,7 @@ surrogate, which only works there):
 | `deploy/render.yaml` | Blueprint: web service (memory shared with Leon) |
 | `deploy/requirements-deploy.txt` | Deploy requirements |
 | `scripts/run_local.py` | Local smoke test with the vault surrogate |
-| `tests/` | Unit + full lifecycle tests (12 tests, all passing) |
+| `tests/` | Unit + full lifecycle tests (14 tests, all passing) |
 
 ## Notes
 
