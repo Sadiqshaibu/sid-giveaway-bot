@@ -58,25 +58,30 @@ Upload these files and folders — nothing more:
 
 Never upload `.env` (the token) or `.venv/`. `.gitignore` guards them.
 
-### 3. Render service — one Blueprint, two resources
+### 3. Render service — one Blueprint, one resource
 
 Render dashboard → **New → Blueprint** → pick the
 `Sadiqshaibu/sid-giveaway-bot` repo → **Apply**. The Blueprint
-(`render.yaml`) creates both:
+(`render.yaml`) creates the web service `sid-giveaway-bot` (free,
+Python), which runs `deploy/run_all.py`: a tiny health server on
+`$PORT` plus the bot in long-polling mode.
 
-- **Web service `sid-giveaway-bot`** (free, Python) — runs
-  `deploy/run_all.py`: a tiny health server on `$PORT` plus the bot
-  in long-polling mode.
-- **Key Value `sid-giveaway-memory`** (free) — the permanent memory.
-  Giveaways, entrants and winners survive redeploys here (Render's
-  free web disk does not). `REDIS_URL` is wired by Render itself.
+The bot shares Leon's Key Value instance (`leon-memory`) for its
+permanent memory. Render allows only one free Key Value instance
+per workspace and leon-memory already holds that slot, so this
+Blueprint creates no new store. Giveaways, entrants and winners
+survive redeploys there (Render's free web disk does not). The bot
+namespaces all its keys under `giveaway:`, Leon uses `leon:`, so
+they cannot collide.
 
-Then add the one secret by hand in the Render dashboard
+Then add two values by hand in the Render dashboard
 (**Environment → Add Environment Variable**):
 
 - `BOT_TOKEN` — the token from @BotFather. Sadiq adds this himself,
   because the token lives only in the secure vault and Rafael cannot
   read it back out. **Never paste it in chat or git.**
+- `REDIS_URL` — copy leon-memory's internal connection string from
+  its Render dashboard page (same region, Oregon).
 
 `ADMIN_ID` (`7086579122`, Sadiq) and `CHANNEL_USERNAME` (`SiDUpdatE`)
 are already in the Blueprint. No other env vars are needed.
@@ -146,7 +151,7 @@ surrogate, which only works there):
 | `giveaway.py` | Pure logic: durations, winner pick, message text |
 | `store.py` | Persistence: Redis (Render Key Value) or memory |
 | `deploy/run_all.py` | Health server + bot supervisor (Render entrypoint) |
-| `deploy/render.yaml` | Blueprint: web service + Key Value store |
+| `deploy/render.yaml` | Blueprint: web service (memory shared with Leon) |
 | `deploy/requirements-deploy.txt` | Deploy requirements |
 | `scripts/run_local.py` | Local smoke test with the vault surrogate |
 | `tests/` | Unit + full lifecycle tests (12 tests, all passing) |

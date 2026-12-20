@@ -2,17 +2,26 @@
 #
 # Deploy: Render dashboard -> New -> Blueprint -> pick the
 # Sadiqshaibu/sid-giveaway-bot repo -> Apply. Render creates the web
-# service AND the Key Value store below, and wires REDIS_URL itself.
+# service below.
 #
 # NOTE: Render looks for render.yaml in the REPO ROOT. This file lives
 # in deploy/ in the project folder — copy it to the root of the GitHub
 # repo (same level as bot.py) as well. All paths below are relative to
 # the repo root, which is the sid-giveaway-bot folder itself.
 #
-# Secrets: BOT_TOKEN is set by hand in the Render dashboard, never in
-# git. Sadiq adds it himself (Environment -> Add Environment Variable)
-# because the token lives only in the secure vault — Rafael cannot
-# read it back out to set it here.
+# Memory: this bot shares Leon's Key Value instance (leon-memory).
+# Render allows only one free Key Value instance per workspace and
+# leon-memory already holds that slot, so this Blueprint creates no
+# new store. The giveaway bot namespaces all its keys under
+# giveaway:, Leon uses leon:, so they cannot collide. REDIS_URL is
+# set by hand in the dashboard from leon-memory's internal
+# connection string (same region, Oregon).
+#
+# Secrets: BOT_TOKEN and REDIS_URL are set by hand in the Render
+# dashboard, never in git. Sadiq adds BOT_TOKEN himself
+# (Environment -> Add Environment Variable) because the token lives
+# only in the secure vault — Rafael cannot read it back out to set
+# it here.
 services:
   - type: web
     name: sid-giveaway-bot
@@ -26,25 +35,15 @@ services:
     # Every push needs a manual redeploy from the Render dashboard.
     autoDeployTrigger: "off"
     envVars:
-      # Secret — set by hand in the Render dashboard, never in git.
+      # Secrets — set by hand in the Render dashboard, never in git.
       - key: BOT_TOKEN
+        sync: false
+      # REDIS_URL: copy leon-memory's internal connection string
+      # from its Render dashboard page into this variable.
+      - key: REDIS_URL
         sync: false
       # Not secrets — safe to bake in.
       - key: ADMIN_ID
         value: "7086579122"
       - key: CHANNEL_USERNAME
         value: SiDUpdatE
-      # Wired from the Key Value instance below by Render itself.
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: sid-giveaway-memory
-          property: connectionString
-  # Permanent memory: giveaways, entrants and winners survive
-  # redeploys here (Render's free web disk does not). Internal-only,
-  # no eviction — giveaway data must never be dropped to make room.
-  - type: keyvalue
-    name: sid-giveaway-memory
-    plan: free
-    ipAllowList: []
-    maxmemoryPolicy: noeviction
