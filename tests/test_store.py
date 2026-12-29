@@ -105,6 +105,38 @@ async def _lifecycle(store):
     await store.clear_active()
     assert await store.get_active() is None
 
+    # Redeem codes: create, get, redeem once, double-redeem refused,
+    # unknown code refused, clear by giveaway.
+    assert await store.get_code("SID-AAAA-1111") is None
+    assert await store.redeem_code("SID-AAAA-1111", 1) is False
+    await store.create_code("SID-AAAA-1111", gid)
+    record = await store.get_code("SID-AAAA-1111")
+    assert record is not None
+    assert record["giveaway_id"] == gid
+    assert record["used_by"] is None
+    assert await store.redeem_code("SID-AAAA-1111", 1) is True
+    assert await store.redeem_code("SID-AAAA-1111", 2) is False
+    record = await store.get_code("SID-AAAA-1111")
+    assert record["used_by"] == 1
+    assert record["used_at"] is not None
+    await store.create_code("SID-BBBB-2222", "g-other")
+    await store.clear_codes(gid)
+    assert await store.get_code("SID-AAAA-1111") is None
+    assert await store.get_code("SID-BBBB-2222") is not None
+    await store.clear_codes("g-other")
+    assert await store.get_code("SID-BBBB-2222") is None
+
+    # remove_entry: drop one entrant, keep the rest.
+    await store.add_entry(gid, ada)
+    await store.add_entry(gid, bob)
+    assert await store.entry_count(gid) == 2
+    await store.remove_entry(gid, 1)
+    assert await store.entry_count(gid) == 1
+    assert [e["user_id"] for e in await store.get_entries(gid)] == [2]
+    await store.remove_entry(gid, 999)  # unknown user: no crash
+    assert await store.entry_count(gid) == 1
+    await store.clear_entries(gid)
+
     # Group tracking (for DM creation): add, list sorted, remove.
     assert await store.list_groups() == []
     await store.add_group(-1002, "Test Group")

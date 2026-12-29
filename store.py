@@ -7,8 +7,10 @@ All giveaway state lives in ONE place with a fixed key scheme:
   * ``giveaway:entries:<gid>``     -> hash user_id -> JSON entrant record
   * ``giveaway:winners``           -> list of JSON winner records (newest first)
   * ``giveaway:counter``           -> integer giveaway id counter
-  * ``giveaway:groups``            -> hash chat_id -> group title, for the
-    groups the bot is in (so DM creation knows where to post)
+  * ``giveaway:codes``              -> hash code -> JSON code record, for
+    the one-use redeem codes Sadiq makes with /code (code ->
+    {giveaway_id, used_by, used_at, created_at}); codes die with
+    their giveaway when it ends or is cancelled
 
 Two backends share the same async interface:
 
@@ -35,6 +37,7 @@ ACTIVE_KEY = "giveaway:active"
 WINNERS_KEY = "giveaway:winners"
 COUNTER_KEY = "giveaway:counter"
 GROUPS_KEY = "giveaway:groups"
+CODES_KEY = "giveaway:codes"
 MAX_WINNERS = 100
 
 
@@ -113,6 +116,48 @@ class RedisStore:
         groups.sort(key=lambda g: (g["title"] or "").lower())
         return groups
 
+    # --- Redeem codes ---
+
+    async def create_code(self, code: str, giveaway_id: str) -> None:
+        """Store a fresh one-use code for a giveaway."""
+        record = {
+            "code": code,
+            "giveaway_id": giveaway_id,
+            "used_by": None,
+            "used_at": None,
+            "created_at": int(time.time()),
+        }
+        await self._redis.hset(CODES_KEY, code, json.dumps(record))
+
+    async def get_code(self, code: str) -> dict | None:
+        raw = await self._redis.hgetall(CODES_KEY)
+        record = raw.get(code)
+        return json.loads(record) if record else None
+
+    async def redeem_code(self, code: str, user_id: int) -> bool:
+        """Mark a code as used by a user. Returns False when the
+        code does not exist or was already used."""
+        record = await self.get_code(code)
+        if record is None or record.get("used_by") is not None:
+            return False
+        record["used_by"] = user_id
+        record["used_at"] = int(time.time())
+        await self._redis.hset(CODES_KEY, code, json.dumps(record))
+        return True
+
+    async def clear_codes(self, giveaway_id: str) -> None:
+        """Drop every code tied to a giveaway — called when it ends
+        or is cancelled, so stale codes die with it."""
+        raw = await self._redis.hgetall(CODES_KEY)
+        for code, record_raw in raw.items():
+            if json.loads(record_raw).get("giveaway_id") == giveaway_id:
+                await self._redis.hdel(CODES_KEY, code)
+
+    async def remove_entry(self, giveaway_id: str, user_id: int) -> None:
+        """Drop one entrant — used to bounce an entry that raced
+        past a slot cap."""
+        await self._redis.hdel(entries_key(giveaway_id), str(user_id))
+
 
 class MemoryStore:
     """Giveaway state in memory — local dev and tests only."""
@@ -125,6 +170,7 @@ class MemoryStore:
         self._winners: list[dict] = []
         self._counter = 0
         self._groups: dict[int, str] = {}
+        self._codes: dict[str, dict] = {}
 
     async def get_active(self) -> dict | None:
         return self._active
@@ -175,6 +221,47 @@ class MemoryStore:
                   for cid, title in self._groups.items()]
         groups.sort(key=lambda g: (g["title"] or "").lower())
         return groups
+
+    # --- Redeem codes ---
+
+    async def create_code(self, code: str, giveaway_id: str) -> None:
+        """Store a fresh one-use code for a giveaway."""
+        self._codes[code] = {
+            "code": code,
+            "giveaway_id": giveaway_id,
+            "used_by": None,
+            "used_at": None,
+            "created_at": int(time.time()),
+        }
+
+    async def get_code(self, code: str) -> dict | None:
+        record = self._codes.get(code)
+        return dict(record) if record is not None else None
+
+    async def redeem_code(self, code: str, user_id: int) -> bool:
+        """Mark a code as used by a user. Returns False when the
+        code does not exist or was already used."""
+        record = self._codes.get(code)
+        if record is None or record.get("used_by") is not None:
+            return False
+        record["used_by"] = user_id
+        record["used_at"] = int(time.time())
+        return True
+
+    async def clear_codes(self, giveaway_id: str) -> None:
+        """Drop every code tied to a giveaway — called when it ends
+        or is cancelled, so stale codes die with it."""
+        stale = [c for c, r in self._codes.items()
+                 if r.get("giveaway_id") == giveaway_id]
+        for code in stale:
+            del self._codes[code]
+
+    async def remove_entry(self, giveaway_id: str, user_id: int) -> None:
+        """Drop one entrant — used to bounce an entry that raced
+        past a slot cap."""
+        bucket = self._entries.get(giveaway_id)
+        if bucket is not None:
+            bucket.pop(user_id, None)
 
 
 def create_store():

@@ -15,26 +15,42 @@ Sadiq's rules for this bot (2026-12-20):
 - `/giveaway` (Sadiq only, in a DM with the bot — or the Create
   Giveaway button in his /start menu, which only he sees) — the
   bot asks for the prize, then the duration ("2 days", "5 hours",
-  "30m"), then which group to post in when it is in more than
-  one, then confirms and posts the giveaway in that group with an
-  Enter button. Creation never happens inside the group.
+  "30m"), then how many slots ("50", or "unlimited" for no cap),
+  then which group to post in when it is in more than one, then
+  confirms and posts the giveaway in that group with an Enter
+  button. Creation never happens inside the group.
+- **Slots** — a giveaway can cap its entries. The post shows
+  "Slots: 12/50" and updates every minute. When the last slot is
+  taken the giveaway ends at once: the bot picks one random
+  winner and announces it, instead of waiting for the timer. A
+  full giveaway says "Giveaway full — All slots are gone. Watch
+  for the next one." and takes no more entries.
+- **Redeem code** — `/code` (Sadiq only, in a DM) makes a one-use
+  code for the active giveaway, like `SID-AB12-CD34`. Sadiq shares
+  it (in the channel, for example) and anyone who taps Redeem
+  code and sends it enters the giveaway. The code is spent on
+  first use and dies with the giveaway when it ends or is
+  cancelled. Redeeming still needs @SiDUpdatE membership, the
+  same as tapping Enter.
 - **Enter button** — one entry per user, no duplicates. Entry needs
   membership of **@SiDUpdatE** only (channel-only gate, Sadiq's
   call 2026-12-20), checked with `getChatMember`. The bot must be
   admin of the channel to do this check.
-- The giveaway message shows the entry count and the time left,
+- The giveaway message shows the slot count and the time left,
   updated every minute. `/time` shows the same on demand.
-- When time ends (or Sadiq runs `/end`), the bot picks one random
-  winner from the entrants, edits the giveaway post, announces the
-  winner in the group, and saves the winner to the winners list.
+- When time ends (or Sadiq runs `/end`, or the slots fill up),
+  the bot picks one random winner from the entrants, edits the
+  giveaway post, announces the winner in the group, and saves the
+  winner to the winners list.
 - `/winners` (Sadiq only) — the saved winners list.
 - `/cancel` (Sadiq only) — cancel the active giveaway, no winner.
 - `/start`, `/help` — intro and commands, with a button menu
-  underneath: Giveaway, Join Channel, Winners, How it works. No
-  emojis on the buttons. Giveaway shows the active giveaway with
-  an Enter button (entry needs @SiDUpdatE only); Winners shows
-  the winners list (Sadiq only). Sadiq, in a DM only, also sees
-  a Create Giveaway button on top — nobody else ever sees it.
+  underneath: Redeem code, Giveaway, Winners, How it works, Join
+  Channel. No emojis on the buttons. Giveaway shows the active
+  giveaway with an Enter button (entry needs @SiDUpdatE only);
+  Winners shows the winners list (Sadiq only). Sadiq, in a DM
+  only, also sees a Create Giveaway button on top — nobody else
+  ever sees it.
 
 One active giveaway at a time (v1).
 
@@ -122,12 +138,12 @@ pinger knocks `https://sid-giveaway-bot.onrender.com/health` every
 ## Test checklist (after deploy)
 
 1. Open **@SiDGiveawayBot** → send `/start` → the bot must answer
-   with the button menu (Giveaway, Join Channel, Winners,
-   How it works).
+   with the button menu (Redeem code, Giveaway, Winners,
+   How it works, Join Channel).
 2. In a DM with **@SiDGiveawayBot**, Sadiq taps Create Giveaway
    (or sends `/giveaway`) → prize `Test prize` → duration
-   `2 minutes` → confirm. The giveaway post must appear in the
-   group.
+   `2 minutes` → slots `unlimited` → confirm. The giveaway post
+   must appear in the group.
 3. Enter from a test account that joined @SiDUpdatE →
    "You are in. Good luck." Tap again → "You already entered."
    (Group membership is no longer needed — channel only.)
@@ -135,7 +151,14 @@ pinger knocks `https://sid-giveaway-bot.onrender.com/health` every
    must refuse with "Join @SiDUpdatE first".
 5. Wait 2 minutes → the bot edits the post to GIVEAWAY ENDED,
    announces the winner in the group, and `/winners` lists the win.
-6. Redeploy the service, then send `/winners` again — the winner
+6. Slots: create a giveaway with 2 slots, enter with two accounts
+   → the second entry ends the giveaway at once and a winner is
+   announced, before the timer runs out.
+7. Redeem code: Sadiq sends `/code` in the DM → a `SID-XXXX-XXXX`
+   code comes back. Another account taps Redeem code, sends it →
+   "Code accepted — you are in the giveaway." Send the same code
+   again → "That code has already been used."
+8. Redeploy the service, then send `/winners` again — the winner
    must still be there (Redis survived the redeploy).
 
 ## Local dev

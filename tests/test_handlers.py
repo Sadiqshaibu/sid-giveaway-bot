@@ -199,7 +199,7 @@ def test_full_lifecycle():
         assert "from my DM" in msg.replies[0].text
 
         # 1c. Sadiq creates from the DM — but the bot knows no group
-        # yet, so the flow stops after the duration.
+        # yet, so the flow stops after the slots step.
         dm = FakeChat(SADIQ_ID, chat_type="private", title=None)
         u, msg = _update_msg("/giveaway", sadiq, dm)
         assert await botmod.giveaway_start(u, ctx) == botmod.PRIZE
@@ -207,7 +207,10 @@ def test_full_lifecycle():
         u, msg = _update_msg("5000 naira airtime", sadiq, dm)
         assert await botmod.giveaway_prize(u, ctx) == botmod.DURATION
         u, msg = _update_msg("2 minutes", sadiq, dm)
-        assert await botmod.giveaway_duration(u, ctx) == botmod.ConversationHandler.END
+        assert await botmod.giveaway_duration(u, ctx) == botmod.SLOTS
+        assert "slots" in msg.replies[0].text.lower()
+        u, msg = _update_msg("unlimited", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.ConversationHandler.END
         assert "Add me to your group first" in msg.replies[0].text
         assert await store.get_active() is None
 
@@ -218,7 +221,7 @@ def test_full_lifecycle():
             {"id": GROUP_ID, "title": "SID-UPDATE"}]
 
         # 2. Sadiq creates one from the DM: /giveaway -> prize ->
-        # duration -> confirm (one known group, so no picker).
+        # duration -> slots -> confirm (one known group, so no picker).
         u, msg = _update_msg("/giveaway", sadiq, dm)
         assert await botmod.giveaway_start(u, ctx) == botmod.PRIZE
         assert "prize" in msg.replies[0].text.lower()
@@ -227,10 +230,13 @@ def test_full_lifecycle():
         assert await botmod.giveaway_prize(u, ctx) == botmod.DURATION
 
         u, msg = _update_msg("2 minutes", sadiq, dm)
-        assert await botmod.giveaway_duration(u, ctx) == botmod.CONFIRM
+        assert await botmod.giveaway_duration(u, ctx) == botmod.SLOTS
+        u, msg = _update_msg("unlimited", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.CONFIRM
         confirm_msg = msg.replies[0]
         assert "5000 naira airtime" in confirm_msg.text
         assert "SID-UPDATE" in confirm_msg.text
+        assert "Slots: Unlimited" in confirm_msg.text
 
         u, q = _update_cb("create:yes", sadiq, confirm_msg)
         assert await botmod.giveaway_confirm(u, ctx) == botmod.ConversationHandler.END
@@ -343,9 +349,16 @@ def test_cancel_and_bad_duration():
         u, msg = _update_msg("next week maybe", sadiq, dm)
         assert await botmod.giveaway_duration(u, ctx) == botmod.DURATION
         assert "did not understand" in msg.replies[0].text
-        # Good duration, then cancel at the confirm screen.
+        # Good duration, then a bad slot count -> stays in SLOTS.
         u, msg = _update_msg("1 day", sadiq, dm)
-        assert await botmod.giveaway_duration(u, ctx) == botmod.CONFIRM
+        assert await botmod.giveaway_duration(u, ctx) == botmod.SLOTS
+        u, msg = _update_msg("a lot", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.SLOTS
+        assert "did not understand" in msg.replies[0].text
+        # Good slot count, then cancel at the confirm screen.
+        u, msg = _update_msg("50", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.CONFIRM
+        assert "Slots: 50" in msg.replies[0].text
         u, q = _update_cb("create:no", sadiq, msg.replies[0])
         assert await botmod.giveaway_confirm(u, ctx) == botmod.ConversationHandler.END
         assert await store.get_active() is None
@@ -358,6 +371,8 @@ def test_cancel_and_bad_duration():
         await botmod.giveaway_prize(u, ctx)
         u, msg = _update_msg("1 day", sadiq, dm)
         await botmod.giveaway_duration(u, ctx)
+        u, msg = _update_msg("unlimited", sadiq, dm)
+        await botmod.giveaway_slots(u, ctx)
         u, q = _update_cb("create:yes", sadiq, msg.replies[0])
         await botmod.giveaway_confirm(u, ctx)
         active = await store.get_active()
@@ -392,31 +407,32 @@ def test_start_help_menu():
         await botmod.start(u, ctx)
         assert rows_of(msg.replies[0].reply_markup) == [
             ["Create Giveaway"],
-            ["Giveaway", "Join Channel"],
-            ["Winners", "How it works"]]
+            ["Redeem code", "Giveaway"],
+            ["Winners", "How it works", "Join Channel"]]
 
         # Anyone else in a DM does not.
         u, msg = _update_msg("/start", ada, dm)
         await botmod.start(u, ctx)
         kb = msg.replies[0].reply_markup
         rows = rows_of(kb)
-        assert rows == [["Giveaway", "Join Channel"],
-                        ["Winners", "How it works"]]
+        assert rows == [["Redeem code", "Giveaway"],
+                        ["Winners", "How it works", "Join Channel"]]
         # No emojis on any button (Sadiq's rule for this bot).
         assert all(ord(c) < 128 for row in rows for t in row for c in t)
         # URL button goes to the channel; the rest are callbacks.
         flat = [b for row in kb.inline_keyboard for b in row]
-        assert flat[0].callback_data == "menu:giveaway"
-        assert flat[1].url == "https://t.me/SiDUpdatE"
+        assert flat[0].callback_data == "menu:redeem"
+        assert flat[1].callback_data == "menu:giveaway"
         assert flat[2].callback_data == "menu:winners"
         assert flat[3].callback_data == "menu:how"
+        assert flat[4].url == "https://t.me/SiDUpdatE"
 
         # Sadiq in the group does not see it either.
         u, msg = _update_msg("/start", sadiq, group)
         await botmod.start(u, ctx)
         assert rows_of(msg.replies[0].reply_markup) == [
-            ["Giveaway", "Join Channel"],
-            ["Winners", "How it works"]]
+            ["Redeem code", "Giveaway"],
+            ["Winners", "How it works", "Join Channel"]]
 
         # /help shows the same menu (with Create for Sadiq's DM).
         u, msg = _update_msg("/help", sadiq, sadiq_dm)
@@ -524,24 +540,27 @@ def test_dm_creation_group_picker():
         assert [g["title"] for g in await store.list_groups()] == [
             "SID-UPDATE", "Test Group"]
 
-        # DM creation: prize -> duration -> group picker.
+        # DM creation: prize -> duration -> slots -> group picker.
         u, msg = _update_msg("/giveaway", sadiq, dm)
         assert await botmod.giveaway_start(u, ctx) == botmod.PRIZE
         u, msg = _update_msg("Test prize", sadiq, dm)
         assert await botmod.giveaway_prize(u, ctx) == botmod.DURATION
         u, msg = _update_msg("1 day", sadiq, dm)
-        assert await botmod.giveaway_duration(u, ctx) == botmod.GROUP
+        assert await botmod.giveaway_duration(u, ctx) == botmod.SLOTS
+        u, msg = _update_msg("10", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.GROUP
         picker_msg = msg.replies[0]
         assert "Which group" in picker_msg.text
         pick_kb = picker_msg.reply_markup
         assert [[b.text for b in row] for row in pick_kb.inline_keyboard] == [
             ["SID-UPDATE"], ["Test Group"]]
 
-        # Pick the Test Group: confirm screen names it.
+        # Pick the Test Group: confirm screen names it and the slots.
         u, q = _update_cb(f"pickgroup:{other.id}", sadiq, picker_msg)
         assert await botmod.giveaway_group_pick(u, ctx) == botmod.CONFIRM
         assert "Test Group" in q.message.text
         assert "Test prize" in q.message.text
+        assert "Slots: 10" in q.message.text
 
         # Confirm: the giveaway is posted in the picked group.
         u, q = _update_cb("create:yes", sadiq, q.message)
@@ -560,7 +579,247 @@ def test_dm_creation_group_picker():
     _run(scenario())
 
 
-def test_membership_gate_needs_admin():
+def test_slots_full_draws_immediately():
+    """A slot-limited giveaway ends the moment the last slot is
+    taken: the winner is picked and announced at once, instead of
+    waiting for the timer. A full giveaway refuses new entries,
+    and /time and the Giveaway button show the full message."""
+    async def scenario():
+        store = MemoryStore()
+        fake_bot = FakeBot()
+        ctx = FakeContext(fake_bot, store)
+        sadiq = FakeUser(SADIQ_ID, "Sadiq", "SiDUpdatE_TG")
+        group = FakeChat(GROUP_ID)
+        dm = FakeChat(SADIQ_ID, chat_type="private", title=None)
+        await botmod.track_group(_update_member(group, "member"), ctx)
+
+        # Create a 2-slot giveaway.
+        u, msg = _update_msg("/giveaway", sadiq, dm)
+        await botmod.giveaway_start(u, ctx)
+        u, msg = _update_msg("Test prize", sadiq, dm)
+        await botmod.giveaway_prize(u, ctx)
+        u, msg = _update_msg("1 day", sadiq, dm)
+        await botmod.giveaway_duration(u, ctx)
+        u, msg = _update_msg("2", sadiq, dm)
+        assert await botmod.giveaway_slots(u, ctx) == botmod.CONFIRM
+        assert "Slots: 2" in msg.replies[0].text
+        u, q = _update_cb("create:yes", sadiq, msg.replies[0])
+        await botmod.giveaway_confirm(u, ctx)
+        active = await store.get_active()
+        assert active is not None and active["max_slots"] == 2
+        assert "Slots: 0/2" in fake_bot.sent[0][1]
+
+        ada = FakeUser(1, "Ada", "ada")
+        chidi = FakeUser(2, "Chidi", None)
+        didi = FakeUser(4, "Didi", "didi")
+        for uid in (1, 2, 4):
+            fake_bot.members[(CHANNEL, uid)] = "member"
+
+        async def tap(user):
+            u2, q2 = _update_cb(f"enter:{active['id']}", user,
+                                FakeMessage("x", group, None))
+            await botmod.enter_callback(u2, ctx)
+            return q2.answers[-1]
+
+        # First entry: in, giveaway still running.
+        assert (await tap(ada)) == ("You are in. Good luck.", False)
+        assert await store.get_active() is not None
+        assert await store.entry_count(active["id"]) == 1
+
+        # Second entry fills the last slot: instant draw.
+        assert (await tap(chidi)) == ("You are in. Good luck.", False)
+        assert await store.get_active() is None
+        assert len(fake_bot.sent) == 2  # giveaway post + announcement
+        announcement = fake_bot.sent[1][1]
+        assert "WINNER" in announcement
+        names = [n for n in ("Ada", "Chidi") if n in announcement]
+        assert len(names) == 1
+        winners = await store.list_winners()
+        assert len(winners) == 1
+        assert winners[0]["winner_name"] == names[0]
+        assert winners[0]["prize"] == "Test prize"
+        # The post was edited to ENDED with no Enter button.
+        end_edits = [e for e in fake_bot.edits
+                     if e[1] == active["message_id"]]
+        assert end_edits and "GIVEAWAY ENDED" in end_edits[-1][2]
+
+        # Entering after the draw is refused.
+        assert (await tap(didi))[0] == "This giveaway has ended."
+
+        # Full-refusal branch: a giveaway that is already full (set
+        # up by hand, so no draw has run) refuses new entries.
+        full_giveaway = {"id": "g9", "prize": "Full prize",
+                         "chat_id": GROUP_ID, "message_id": 5,
+                         "created_at": 1000, "ends_at": 9999999999,
+                         "max_slots": 1, "status": "active"}
+        await store.set_active(full_giveaway)
+        await store.add_entry("g9", {"user_id": 1, "first_name": "Ada",
+                                     "username": "ada", "entered_at": 1})
+        u2, q2 = _update_cb("enter:g9", chidi,
+                            FakeMessage("x", group, None))
+        await botmod.enter_callback(u2, ctx)
+        text, alert = q2.answers[-1]
+        assert text.startswith("Giveaway full")
+        assert "All slots are gone" in text
+        assert alert is True
+        assert await store.entry_count("g9") == 1
+
+        # The Giveaway button and /time show the full message.
+        u, msg = _update_msg("/start", ada,
+                             FakeChat(1, chat_type="private", title=None))
+        await botmod.start(u, ctx)
+        start_msg = msg.replies[0]
+        u, q = _update_cb("menu:giveaway", ada, start_msg)
+        await botmod.menu_callback(u, ctx)
+        assert "GIVEAWAY FULL" in start_msg.text
+        assert "All slots are gone" in start_msg.text
+        u, msg = _update_msg("/time", ada, group)
+        await botmod.time_cmd(u, ctx)
+        assert "GIVEAWAY FULL" in msg.replies[0].text
+
+    _run(scenario())
+
+
+def test_redeem_flow():
+    """Redeem codes: /code guards, the Redeem code button, valid /
+    invalid / used / non-member / already-entered / not-running
+    codes, and Cancel."""
+    import re
+
+    async def scenario():
+        store = MemoryStore()
+        fake_bot = FakeBot()
+        ctx = FakeContext(fake_bot, store)
+        sadiq = FakeUser(SADIQ_ID, "Sadiq", "SiDUpdatE_TG")
+        stranger = FakeUser(999, "Stranger")
+        group = FakeChat(GROUP_ID)
+        dm = FakeChat(SADIQ_ID, chat_type="private", title=None)
+        ada_dm = FakeChat(1, chat_type="private", title=None)
+        await botmod.track_group(_update_member(group, "member"), ctx)
+
+        # /code guards: stranger, group chat, no active giveaway.
+        u, msg = _update_msg("/code", stranger, dm)
+        await botmod.code_cmd(u, ctx)
+        assert "Only Sadiq" in msg.replies[0].text
+        u, msg = _update_msg("/code", sadiq, group)
+        await botmod.code_cmd(u, ctx)
+        assert "from my DM" in msg.replies[0].text
+        u, msg = _update_msg("/code", sadiq, dm)
+        await botmod.code_cmd(u, ctx)
+        assert "No active giveaway" in msg.replies[0].text
+
+        # Create an unlimited giveaway.
+        u, msg = _update_msg("/giveaway", sadiq, dm)
+        await botmod.giveaway_start(u, ctx)
+        u, msg = _update_msg("Test prize", sadiq, dm)
+        await botmod.giveaway_prize(u, ctx)
+        u, msg = _update_msg("1 day", sadiq, dm)
+        await botmod.giveaway_duration(u, ctx)
+        u, msg = _update_msg("unlimited", sadiq, dm)
+        await botmod.giveaway_slots(u, ctx)
+        u, q = _update_cb("create:yes", sadiq, msg.replies[0])
+        await botmod.giveaway_confirm(u, ctx)
+        active = await store.get_active()
+        assert active is not None
+
+        # Sadiq makes a code: SID-XXXX-XXXX, one use only.
+        u, msg = _update_msg("/code", sadiq, dm)
+        await botmod.code_cmd(u, ctx)
+        reply = msg.replies[0].text
+        assert "Test prize" in reply
+        assert "one use only" in reply
+        code = re.search(r"SID-[A-Z0-9]{4}-[A-Z0-9]{4}", reply).group(0)
+
+        ada = FakeUser(1, "Ada", "ada")
+        fake_bot.members[(CHANNEL, 1)] = "member"
+
+        # Ada taps Redeem code: asked for the code, Cancel shown.
+        u, msg = _update_msg("/start", ada, ada_dm)
+        await botmod.start(u, ctx)
+        start_msg = msg.replies[0]
+        u, q = _update_cb("menu:redeem", ada, start_msg)
+        assert await botmod.redeem_start(u, ctx) == botmod.REDEEM_CODE
+        assert "Send your code below" in start_msg.text
+        cancel_btn = start_msg.reply_markup.inline_keyboard[0][0]
+        assert cancel_btn.text == "Cancel"
+        assert cancel_btn.callback_data == "redeem:cancel"
+
+        # Invalid code: refused, stays in the redeem state.
+        u, msg = _update_msg("BOGUS", ada, ada_dm)
+        assert await botmod.redeem_code_msg(u, ctx) == botmod.REDEEM_CODE
+        assert "not valid" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 0
+
+        # Valid code: in, code spent, entry recorded.
+        u, msg = _update_msg(code, ada, ada_dm)
+        assert await botmod.redeem_code_msg(u, ctx) == \
+            botmod.ConversationHandler.END
+        assert "Code accepted" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 1
+
+        # Same code again: already used.
+        u, msg = _update_msg(code, ada, ada_dm)
+        await botmod.redeem_code_msg(u, ctx)
+        assert "already been used" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 1
+
+        # Non-member: refused, code NOT spent; after joining, the
+        # same code works.
+        u, msg = _update_msg("/code", sadiq, dm)
+        await botmod.code_cmd(u, ctx)
+        code2 = re.search(r"SID-[A-Z0-9]{4}-[A-Z0-9]{4}",
+                          msg.replies[0].text).group(0)
+        chidi = FakeUser(2, "Chidi", None)
+        chidi_dm = FakeChat(2, chat_type="private", title=None)
+        u, msg = _update_msg(code2, chidi, chidi_dm)
+        assert await botmod.redeem_code_msg(u, ctx) == botmod.REDEEM_CODE
+        assert "Join @SiDUpdatE first" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 1
+        fake_bot.members[(CHANNEL, 2)] = "member"
+        u, msg = _update_msg(code2, chidi, chidi_dm)
+        await botmod.redeem_code_msg(u, ctx)
+        assert "Code accepted" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 2
+
+        # Already entered: refused, code NOT spent — Bob can use it.
+        u, msg = _update_msg("/code", sadiq, dm)
+        await botmod.code_cmd(u, ctx)
+        code3 = re.search(r"SID-[A-Z0-9]{4}-[A-Z0-9]{4}",
+                          msg.replies[0].text).group(0)
+        u, msg = _update_msg(code3, ada, ada_dm)
+        await botmod.redeem_code_msg(u, ctx)
+        assert "already entered" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 2
+        bob = FakeUser(5, "Bob", "bob")
+        fake_bot.members[(CHANNEL, 5)] = "member"
+        u, msg = _update_msg(code3, bob,
+                             FakeChat(5, chat_type="private", title=None))
+        await botmod.redeem_code_msg(u, ctx)
+        assert "Code accepted" in msg.replies[0].text
+        assert await store.entry_count(active["id"]) == 3
+
+        # Code for a giveaway that is not running.
+        await store.create_code("SID-ZZZZ-9999", "g-other")
+        u, msg = _update_msg("SID-ZZZZ-9999", bob,
+                             FakeChat(5, chat_type="private", title=None))
+        await botmod.redeem_code_msg(u, ctx)
+        assert "not running" in msg.replies[0].text
+
+        # Cancel button: back to the menu. /cancel: same, by text.
+        u, q = _update_cb("menu:redeem", ada, start_msg)
+        await botmod.redeem_start(u, ctx)
+        u, q = _update_cb("redeem:cancel", ada, start_msg)
+        assert await botmod.redeem_cancel(u, ctx) == \
+            botmod.ConversationHandler.END
+        assert "Redeem a code or grab a slot" in start_msg.text
+        u, q = _update_cb("menu:redeem", ada, start_msg)
+        await botmod.redeem_start(u, ctx)
+        u, msg = _update_msg("/cancel", ada, ada_dm)
+        assert await botmod.redeem_cancel_text(u, ctx) == \
+            botmod.ConversationHandler.END
+        assert "cancelled" in msg.replies[0].text.lower()
+
+    _run(scenario())
     """When the bot is not admin of the channel yet, entry fails with
     a clear message instead of silently letting people in."""
     async def scenario():

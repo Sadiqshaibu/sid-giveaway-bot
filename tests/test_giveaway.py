@@ -26,6 +26,68 @@ def test_parse_duration():
     assert gw.parse_duration("") is None
 
 
+def test_parse_slots():
+    assert gw.parse_slots("50") == 50
+    assert gw.parse_slots("1") == 1
+    assert gw.parse_slots("10000") == 10000
+    assert gw.parse_slots("unlimited") is None
+    assert gw.parse_slots("UNLIMITED") is None
+    assert gw.parse_slots("Unlimited") is None
+    assert gw.parse_slots("0") is None
+    assert gw.parse_slots("-5") is None
+    assert gw.parse_slots("abc") is None
+    assert gw.parse_slots("1.5") is None
+    assert gw.parse_slots("") is None
+    assert gw.parse_slots("10001") is None  # above the cap
+
+
+def test_generate_code():
+    import re
+    pattern = re.compile(r"^SID-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+    codes = {gw.generate_code() for _ in range(200)}
+    assert len(codes) == 200  # unique
+    for code in codes:
+        assert pattern.match(code), code
+    # No lookalike characters in the random parts: 0, O, 1, I never
+    # appear (the "SID-" prefix itself contains an I, so skip it).
+    assert not any(c in "0O1I" for code in codes for c in code[4:])
+
+
+def test_is_full():
+    limited = {"max_slots": 2}
+    unlimited = {"max_slots": None}
+    no_key = {}
+    assert gw.is_full(limited, 0) is False
+    assert gw.is_full(limited, 1) is False
+    assert gw.is_full(limited, 2) is True
+    assert gw.is_full(limited, 3) is True
+    assert gw.is_full(unlimited, 999) is False
+    assert gw.is_full(no_key, 999) is False
+
+
+def test_giveaway_text_slots():
+    g = {"prize": "5000 naira airtime", "ends_at": 1796000000,
+         "max_slots": 50}
+    text = gw.giveaway_text(g, 12, 7200)
+    assert "Slots: 12/50" in text
+    assert "Entries:" not in text
+    g_unlimited = {"prize": "5000 naira airtime",
+                   "ends_at": 1796000000, "max_slots": None}
+    assert "Entries: 3" in gw.giveaway_text(g_unlimited, 3, 7200)
+    g_no_key = {"prize": "5000 naira airtime", "ends_at": 1796000000}
+    assert "Entries: 3" in gw.giveaway_text(g_no_key, 3, 7200)
+
+
+def test_full_text():
+    g = {"prize": "5000 naira airtime", "ends_at": 1796000000,
+         "max_slots": 2}
+    text = gw.full_text(g, 2)
+    assert "GIVEAWAY FULL" in text
+    assert "5000 naira airtime" in text
+    assert "Slots: 2/2" in text
+    assert "All slots are gone. Watch for the next one." in text
+
+
 def test_format_remaining():
     assert gw.format_remaining(0) == "less than a minute"
     assert gw.format_remaining(30) == "less than a minute"
@@ -63,6 +125,8 @@ def test_messages_have_no_emoji():
     winner = {"user_id": 1, "first_name": "Ada", "username": "ada"}
     texts = [
         gw.giveaway_text(g, 3, 7200),
+        gw.giveaway_text({**g, "max_slots": 50}, 12, 7200),
+        gw.full_text({**g, "max_slots": 2}, 2),
         gw.ended_text(g, winner, 3),
         gw.ended_text(g, None, 0),
         gw.announcement_text(g, winner, 3),

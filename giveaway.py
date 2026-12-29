@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 import random
 import re
+import secrets
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -29,7 +30,12 @@ NO_EMOJI_NOTE = "Plain text only — no emojis in bot messages."
 MIN_DURATION_SECONDS = 60            # 1 minute
 MAX_DURATION_SECONDS = 30 * 86400    # 30 days
 
+MAX_SLOTS = 10000                    # slot cap for a giveaway
+
 WAT = ZoneInfo("Africa/Lagos")
+
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+_CODE_RE = re.compile(r"^SID-[A-Z0-9]{4}-[A-Z0-9]{4}$")
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*$", re.IGNORECASE)
 
@@ -95,6 +101,70 @@ def format_date(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, tz=WAT).strftime("%d %b %Y")
 
 
+def parse_slots(text: str) -> int | None:
+    """Parse the slot count Sadiq types when creating a giveaway.
+
+    "unlimited" (any case) means no cap — returns None. A whole
+    number from 1 to MAX_SLOTS returns that int. Anything else
+    (0, negative, decimal, words, empty) returns None, which the
+    caller treats as "not understood" — except that the literal
+    "unlimited" is the valid way to ask for no cap.
+    """
+    if not text:
+        return None
+    cleaned = text.strip().lower()
+    if cleaned == "unlimited":
+        return None
+    if not re.fullmatch(r"\d+", cleaned):
+        return None
+    slots = int(cleaned)
+    if slots < 1 or slots > MAX_SLOTS:
+        return None
+    return slots
+
+
+def generate_code() -> str:
+    """A one-use redeem code: SID-XXXX-XXXX, uppercase letters and
+    digits (no 0/O/1/I, so a code read off a screenshot is hard to
+    mistype)."""
+    part = lambda: "".join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+    return f"SID-{part()}-{part()}"
+
+
+def is_valid_code_format(code: str) -> bool:
+    """True when a string looks like a code this bot generated."""
+    return bool(_CODE_RE.match(code.strip().upper()))
+
+
+def is_full(giveaway: dict, entry_count: int) -> bool:
+    """True when a slot-limited giveaway has no slots left."""
+    max_slots = giveaway.get("max_slots")
+    if max_slots is None:
+        return False
+    return entry_count >= max_slots
+
+
+def format_slots(giveaway: dict, entry_count: int) -> str:
+    """Slots line for a giveaway: 'Slots: 12/50' when limited, or
+    'Entries: 12' when unlimited."""
+    max_slots = giveaway.get("max_slots")
+    if max_slots is None:
+        return f"Entries: {entry_count}"
+    return f"Slots: {entry_count}/{max_slots}"
+
+
+def full_text(giveaway: dict, entry_count: int) -> str:
+    """Shown when a slot-limited giveaway is full (plain text)."""
+    return (
+        "GIVEAWAY FULL\n"
+        "\n"
+        f"Prize: {giveaway['prize']}\n"
+        f"{format_slots(giveaway, entry_count)}\n"
+        "\n"
+        "All slots are gone. Watch for the next one.\n"
+    )
+
+
 def pick_winner(entries: list[dict]) -> dict | None:
     """Pick ONE random winner from the entrants, or None if no entries.
 
@@ -117,7 +187,7 @@ def giveaway_text(giveaway: dict, entry_count: int,
         "1. Join @SiDUpdatE\n"
         "2. Tap the Enter button below\n"
         "\n"
-        f"Entries: {entry_count}\n"
+        f"{format_slots(giveaway, entry_count)}\n"
         f"Time left: {format_remaining(remaining_seconds)}\n"
         f"Ends: {format_end_time(giveaway['ends_at'])}\n"
     )
